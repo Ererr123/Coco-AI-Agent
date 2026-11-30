@@ -868,9 +868,12 @@ def main():
     voice = None
     if args.speak or args.voice:
         print("Loading voice models...")
-        from speech.session import VoiceSession  ## Only imported when used: typing needs no audio packages
-        voice = VoiceSession(listen=args.voice, tts=args.tts, mic=args.mic, speaker=args.speaker,
-                             agent_name=AGENT_NAME)
+        try:
+            from speech.session import VoiceSession  ## Only imported when used: typing needs no audio packages
+            voice = VoiceSession(listen=args.voice, tts=args.tts, mic=args.mic, speaker=args.speaker,
+                                 agent_name=AGENT_NAME)
+        except Exception as e:  ## No sound device, a missing package...: she still works by typing
+            print(f"Voice is off: {type(e).__name__}: {e}\nYou can still type.")
     print(f"Starting MCP servers from {MCP_CONFIG.name}...")
     problems = start_tools()  ## Also creates the notes folder and memory.md if missing
     try:
@@ -889,6 +892,11 @@ def chat(problems: list[str], voice=None):
     print(f"Model:       {server_model()}")
     for name, state in (host.status().items() if host else []):
         print(f"MCP server:  {name}: {state}")
+        if state.startswith("not running"):
+            ## "Connection closed" hides the reason, which the server wrote to the log
+            why = (" Usually the Google sign-in expired (every 7 days while the app is in Testing): "
+                   "run  python src\\loop\\gmail_server.py --authorize" if name == "gmail" else "")
+            print(f"             Why: see the end of {LOG_DIR / 'mcp-servers.log'}.{why}")
     print(f"Tools:       {', '.join(t['function']['name'] for t in tools_for([])) or '(none)'}")
     for name, spec in tool_groups.items():
         loaded_on = "load_tools" + (" or keywords" if spec["pattern"] else "")

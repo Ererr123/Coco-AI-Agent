@@ -9,7 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from speech.speakable import SpeechChunker, clean, MAX_LIST_ITEMS  # noqa: E402
-from speech.listen import strip_wake  # noqa: E402
+import numpy as np  # noqa: E402
+from speech.listen import LISTEN_TIMEOUT, MIC_LOST, RATE, SILENT_WARN, Listener, strip_wake  # noqa: E402
 
 
 def spoken(reply: str, piece_size: int = 3) -> list[str]:
@@ -101,6 +102,252 @@ class StripWake(unittest.TestCase):
         self.assertEqual(strip_wake("What's the weather?"), "What's the weather?")
         self.assertEqual(strip_wake("Coconut milk please"), "Coconut milk please")
         self.assertEqual(strip_wake("Could you check my email"), "Could you check my email")
+
+
+class NeverWakes:
+    def __call__(self, samples):
+        return None
+
+    def reset(self):
+        pass
+
+
+class HearsNoSpeech:
+    """Stands in for Silero VAD: never finds speech, so only the silence handling is exercised."""
+    def reset(self): pass
+    def accept_waveform(self, samples): pass
+    def empty(self): return True
+    def is_speech_detected(self): return False
+    def flush(self): pass
+
+
+def seconds(level: float, s: float) -> list[np.ndarray]:
+    """s seconds of audio in 0.1 s chunks: zeros, or noise at about this peak level."""
+    rng = np.random.default_rng(0)
+    n = int(s * 10)
+    return [(rng.uniform(-level, level, RATE // 10)).astype(np.float32) for _ in range(n)]
+
+
+class MicSilence(unittest.TestCase):
+    def run_listener(self, chunks, manual=False):
+        events = []
+        listener = Listener(chunks + [None], on_command=lambda t: events.append(("command", t)),
+                            on_nothing=lambda: events.append(("nothing", listener.last.get("silent"))),
+                            on_silent=lambda: events.append(("silent",)),
+                            on_sound_back=lambda: events.append(("back",)),
+                            on_mic_lost=lambda: events.append(("lost",)),
+                            on_mic_back=lambda: events.append(("mic back",)),
+                            transcriber=lambda s: "", wake=NeverWakes(), vad=HearsNoSpeech())
+        if manual:
+            listener.listen_now()
+        listener.run()
+        return events
+
+    def test_dead_mic_warned_once(self):
+        self.assertEqual(self.run_listener(seconds(0, SILENT_WARN * 3)), [("silent",)])
+
+    def test_short_silence_is_fine(self):
+        self.assertEqual(self.run_listener(seconds(0, SILENT_WARN - 0.5) + seconds(0.01, 1)), [])
+
+    def test_sound_after_the_warning(self):
+        chunks = seconds(0, SILENT_WARN + 1) + seconds(0.01, 1)
+        self.assertEqual(self.run_listener(chunks), [("silent",), ("back",)])
+
+    def test_noise_suppressed_mic_isnt_nagged(self):
+        """Mics with noise suppression send exact zeros between words: not a problem once they've sent sound."""
+        chunks = seconds(0.01, 1) + seconds(0, SILENT_WARN * 3) + seconds(0.01, 1) + seconds(0, SILENT_WARN * 3)
+        self.assertEqual(self.run_listener(chunks), [])
+
+    def test_real_mic_noise_is_not_silence(self):
+        self.assertEqual(self.run_listener(seconds(0.002, SILENT_WARN * 3)), [])
+
+    def test_unplugged_and_back(self):
+        chunks = seconds(0.01, 1) + [MIC_LOST] + seconds(0.01, 1)
+        self.assertEqual(self.run_listener(chunks), [("lost",), ("mic back",)])
+
+    def test_unplugged_while_listening_starts_over(self):
+        """Cut off mid-command: nothing half-heard is kept, and it waits for the wake word again."""
+        chunks = seconds(0.01, 1) + [MIC_LOST] + seconds(0.01, LISTEN_TIMEOUT + 1)
+        self.assertEqual(self.run_listener(chunks, manual=True), [("lost",), ("mic back",)])
+
+    def test_nothing_heard_says_whether_the_mic_was_silent(self):
+        events = self.run_listener(seconds(0, LISTEN_TIMEOUT + 1), manual=True)
+        self.assertIn(("nothing", True), events)
+        events = self.run_listener(seconds(0.01, LISTEN_TIMEOUT + 1), manual=True)
+        self.assertEqual(events, [("nothing", False)])
+
+
+class ListenSwitch(unittest.TestCase):
+    def test_commands(self):
+        from speech.session import listen_switch
+        for text in ["Coco, don't listen", "coco dont listen", "Don't listen.", "Coco, stop listening!",
+                     "hey Coco do not listen", "Coco don’t listen", "So stop listening."]:
+            self.assertIs(listen_switch(text), False, text)
+        for text in ["Coco, listen", "coco listen", "Listen.", "Coco, start listening", "listen again"]:
+            self.assertIs(listen_switch(text), True, text)
+
+    def test_ordinary_lines_go_to_her(self):
+        from speech.session import listen_switch
+        for text in ["Listen, I need a favour", "Do you listen to music?", "don't listen to him",
+                     "Coco, what's on my list?", "I stopped listening to that podcast", ""]:
+            self.assertIsNone(listen_switch(text), text)
+
+
+class Hears:
+    """A wake word stand-in that 'hears' the given labels at the given chunk numbers."""
+    def __init__(self, at: dict):
+        self.at, self.n = at, 0
+
+    def __call__(self, samples):
+        self.n += 1
+        return self.at.get(self.n)
+
+    def reset(self):
+        pass
+
+
+class NotListening(unittest.TestCase):
+    def run_listener(self, at: dict, muted=False, frames=200):
+        events = []
+        listener = Listener([np.full(512, 0.01, np.float32)] * frames + [None],
+                            on_command=lambda t: events.append(("command", t)),
+                            on_wake=lambda: events.append(("wake",)),
+                            on_switch=lambda on: (events.append(("switch", on)), listener.set_listening(on)),
+                            transcriber=lambda s: "", wake=Hears(at), vad=HearsNoSpeech())
+        if muted:
+            listener.set_listening(False)
+        listener.run()
+        return events
+
+    def test_switch_phrases_reported(self):
+        self.assertEqual(self.run_listener({5: "listen_off", 10: "listen_on"}),
+                         [("switch", False), ("switch", True)])
+
+    def test_hey_coco_ignored_while_not_listening(self):
+        self.assertEqual(self.run_listener({5: "hey_coco"}, muted=True), [])
+
+    def test_back_on_then_hey_coco_works(self):
+        self.assertEqual(self.run_listener({5: "hey_coco", 10: "listen_on", 20: "hey_coco"}, muted=True),
+                         [("switch", True), ("wake",)])
+
+
+class Segment:
+    def __init__(self, start, samples):
+        self.start, self.samples = start, samples
+
+
+class ScriptedVad:
+    """Stands in for Silero VAD: a stretch of speech 'ends' at the given frame numbers (counted overall).
+    ScriptedText asks it which stretch was handed over last (popped), and turns that into words."""
+    def __init__(self, ends: dict, clock: list):
+        self.ends, self.n, self.queue, self.popped = ends, 0, [], None
+        self.clock = clock                            ## The frame number now (the wake stand-in counts)
+    def reset(self):
+        self.n, self.queue = 0, []
+    def accept_waveform(self, samples):
+        self.n += 1
+        if self.clock[0] in self.ends:
+            k = self.ends.pop(self.clock[0])
+            self.queue.append((k, Segment(max(self.n - 10, 0) * 512, np.zeros(5120, np.float32))))
+    def empty(self): return not self.queue
+    @property
+    def front(self): return self.queue[0][1]
+    def pop(self): self.popped = self.queue.pop(0)[0]
+    def is_speech_detected(self): return False
+    def flush(self): pass
+
+
+class ScriptedText:
+    def __init__(self, vad, texts: dict, confidence: dict | None = None):
+        self.vad, self.texts, self.confidence, self.last_confidence = vad, texts, confidence or {}, 1.0
+    def __call__(self, samples):
+        k = self.vad.popped
+        self.last_confidence = self.confidence.get(k, 0.97)
+        return self.texts[k]
+
+
+class Conversation(unittest.TestCase):
+    FRAME_S = 512 / RATE
+
+    def run_listener(self, wake_at: dict, ends: dict, texts: dict, frames=600, busy_frames=(), confidence=None):
+        events, frame = [], [0]
+
+        def busy():
+            return frame[0] in busy_frames
+
+        class CountingWake(Hears):
+            def __call__(self, samples):
+                frame[0] += 1
+                return super().__call__(samples)
+
+        vad = ScriptedVad(dict(ends), frame)
+        listener = Listener([np.full(512, 0.01, np.float32)] * frames + [None],
+                            on_command=lambda t: events.append(t),
+                            on_unsure=lambda t: events.append(("unsure", t)),
+                            on_switch=lambda on: listener.set_listening(on),
+                            transcriber=ScriptedText(vad, texts, confidence), wake=CountingWake(wake_at),
+                            vad=vad, busy=busy)
+        listener.run()
+        return events, listener
+
+    def test_after_first_hey_coco_no_wake_word_needed(self):
+        events, listener = self.run_listener({10: "hey_coco"}, {40: 1, 120: 2, 200: 3},
+                                             {1: "Hey Coco, what's the weather?", 2: "Add milk to my list.",
+                                              3: "Thanks."})
+        self.assertEqual(events, ["what's the weather?", "Add milk to my list.", "Thanks."])
+        self.assertTrue(listener.conversation)
+
+    def test_nothing_transcribed_before_the_first_wake(self):
+        events, _ = self.run_listener({}, {40: 1}, {1: "talking to someone else"})
+        self.assertEqual(events, [])
+
+    def test_half_finished_command_waits_for_the_rest(self):
+        events, _ = self.run_listener({10: "hey_coco"}, {40: 1, 100: 2},
+                                      {1: "Search my email for.", 2: "Palmtree Logbook."})
+        self.assertEqual(events, ["Search my email for Palmtree Logbook."])
+
+    def test_half_finished_command_sent_if_nothing_follows(self):
+        wait = int(4.0 / self.FRAME_S) + 5
+        events, _ = self.run_listener({10: "hey_coco"}, {40: 1, 40 + wait + 50: 2},
+                                      {1: "Search my email for.", 2: "Never mind."})
+        self.assertEqual(events, ["Search my email for.", "Never mind."])
+
+    def test_her_own_voice_is_ignored(self):
+        events, _ = self.run_listener({10: "hey_coco"}, {40: 1, 120: 2, 200: 3},
+                                      {1: "what's up?", 2: "SHE IS TALKING", 3: "cool"},
+                                      busy_frames=range(60, 160))
+        self.assertEqual(events, ["what's up?", "cool"])
+
+    def test_unsure_is_dropped(self):
+        events, _ = self.run_listener({10: "hey_coco"}, {40: 1, 120: 2},
+                                      {1: "Beat.", 2: "What's on my list?"}, confidence={1: 0.8})
+        self.assertEqual(events, [("unsure", "Beat."), "What's on my list?"])
+
+    def test_dont_listen_ends_it(self):
+        events, listener = self.run_listener({10: "hey_coco", 100: "listen_off"}, {40: 1, 200: 2},
+                                             {1: "hi there", 2: "not for you"})
+        self.assertEqual(events, ["hi there"])
+        self.assertFalse(listener.conversation)
+
+    def test_coco_listen_starts_it_without_hey_coco(self):
+        events, _ = self.run_listener({10: "listen_on"}, {60: 1}, {1: "what time is it?"})
+        self.assertEqual(events, ["what time is it?"])
+
+
+class Helpers(unittest.TestCase):
+    def test_dangling(self):
+        from speech.listen import dangling
+        for t in ["Search my email for.", "Look for an email from", "Search for a message from.", "Add the"]:
+            self.assertTrue(dangling(t), t)
+        for t in ["Search my email for Palmtree Logbook.", "What's up?", "Never mind.", ""]:
+            self.assertFalse(dangling(t), t)
+
+    def test_unsure(self):
+        from speech.listen import unsure
+        self.assertTrue(unsure("Beat.", 0.81))
+        self.assertTrue(unsure("And then suppose you're going to get on the", 0.42))
+        self.assertFalse(unsure("Never mind.", 0.97))
+        self.assertFalse(unsure("Search for an email from Palmtree Laffer.", 0.89))
 
 
 if __name__ == "__main__":
