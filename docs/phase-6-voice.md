@@ -184,8 +184,12 @@ importing torch; the first run ever takes about 20 s.
 ## 8. The framework (built 2026-11-22)
 
 `src/loop/speech/`, used by `agent.py --speak` (she reads replies out loud) and `--voice` (she also
-listens). `coco.bat --voice` installs `requirements-voice.txt` and downloads the models
-(`tools/download_speech_models.py`) if they're missing.
+listens). `coco.bat` starts in `--voice` by default (since 2026-11-29: a double-click used to start her
+type-only, which looked like voice was broken); `coco.bat --text` is typing only. It installs
+`requirements-voice.txt` and downloads the models (`tools/download_speech_models.py`) if they're
+missing, and starts her for typing if that fails. She uses the Windows default mic and output, whatever
+they are; `--mic`/`--speaker` pick others. If a sound device can't be opened, `agent.py` says why and
+carries on without voice.
 
 | File | Does |
 |---|---|
@@ -212,6 +216,84 @@ Logs: each turn now has `input_mode` ("text" or "voice"), to compare spoken and 
 
 **Mics here:** the Windows default input ("Micstream Virtual Audio") sent silence; the AirPods mic works
 (`--mic AirPods`, with the hands-free catch from section 3).
+
+**Any mic, not just these two (2026-11-28).** `listen.Mic` was built against Micstream and the AirPods.
+Now it's meant for whatever mic is plugged in (USB, headset, laptop array, Bluetooth, virtual):
+- **Opening:** tries 16 kHz mono, then the device's own rate (resampled), then all its channels mixed
+  to mono (stereo-only USB interfaces, mic arrays), at 16 kHz and then its own rate. A device that opens
+  but won't start (a Bluetooth headset that's gone) moves on to the next try instead of crashing.
+- **Finding it:** `--mic` is any part of the name; MME is searched first, then WASAPI and DirectSound,
+  and WDM-KS last, because it lists headsets that are gone. Full names are shown (MME cuts them at 31
+  characters). A name that matches nothing lists the mics that are connected.
+- **No mic at all:** `--voice` still starts; listening is off, she still speaks, and you type.
+- **A silent mic** (muted, or a streaming app like Micstream that isn't connected: on 11-28 it sent
+  peak 3e-5 on MME and exact zeros on WASAPI): after 5 s with no sound since the mic opened (peak under
+  1e-4, -80 dBFS, below any real mic's noise floor), she says so and names the other mics. Only at the
+  start: mics with noise suppression (NVIDIA Broadcast, Krisp, some headsets) send exact zeros between
+  words, and would be nagged every pause. A mic that goes silent later shows up when you try to talk:
+  "didn't catch anything" says whether the mic was silent or you just didn't speak.
+- **Unplugged** (or a headset put away): no audio at all for 2 s → she says it stopped and that typing
+  still works, drops a half-heard command, and reopens the mic every 2 s until it's back.
+- Other mics are only listed, never opened to test them: opening a Bluetooth headset's mic switches it
+  to hands-free and her voice drops to phone quality.
+- Tested on this PC's endpoints (MME, DirectSound, WASAPI at 48 kHz and 8 kHz, a dead WDM-KS device),
+  a missing `--mic`, and a simulated stereo-only device.
+
+**Her voice stopping after a while (2026-11-29).** Reported: after a while she went quiet. Her voice model
+was ruled out (30 sentences in a row: steady 2.2x real time and loudness; a 58-word sentence came out whole,
+20 s, transcribed back word for word). The weak point was playback: a blocking `stream.write` to a fixed
+device, on a thread that died silently (or hung) when the device went away, as Bluetooth headphones do
+when they sleep or switch profile. After that she never spoke again that session. Now:
+- With no `--speaker`/`--mic`, both open Windows' **Sound Mapper**, which goes to whatever the default
+  device is when a stream opens. So a reopen follows Windows' current default without a restart.
+- Playback is a callback stream that also beats a heartbeat. If the device stops asking for audio for 1 s
+  while she has something to say, the stream is reopened (every 2 s until it works). She carries on from
+  where she was cut off, and the terminal says so. The mic does the same (lost after 2 s, then reopened).
+- Tested by killing the streams from outside: playback picked up again and finished the sentence, and the mic
+  was back 0.2 s after the loss was noticed. A real Bluetooth dropout hasn't been tried yet.
+
+**"Coco, don't listen" / "Coco, listen" (2026-11-29).** Turns listening off and on. They're spotted like the
+wake word, so "Coco, listen" is heard while she's off. Only these phrases are; nothing is transcribed,
+and "hey Coco" is ignored. They also work after "hey Coco" ("hey Coco, stop listening") and typed, as long
+as the whole line is the command ("listen, I need a favour" still goes to her). She stops talking,
+acknowledges in a few words, and Enter-to-talk still works while she's off. "Coco, start/stop listening"
+were dropped as spotter phrases: in one of four test voices, "stop" was heard as "start", the opposite
+command. On synthetic speech (6 Kokoro voices, male and female, US and UK, with room noise): 65/66 right
+and no opposite switches. The miss was "So stop listening" (the tail of "Coco" heard as "so"), now accepted.
+Look-alikes ("Coco, add lemons", "don't listen to him") never switched anything.
+
+**Conversation mode, and better hearing (2026-11-29).** Asked for: after the first "listen", no more "hey
+Coco". Also reported: speech-to-text "not working the greatest". The first real voice session (log, 19:23-19:53)
+showed why:
+- **Cut off mid-thought:** "Search my email for", then "Search for a message from". The 0.9 s pause while
+  thinking of the name ended the command.
+- **Garbage acted on:** "Beat.", "Kill yourself.", "I met you.", which were misheard fragments or other voices.
+- **Names:** "Palmtree Logbook" came out three ways.
+
+Changes:
+- **Conversation:** the first "hey Coco" (or "Coco, listen") starts it. After that, everything said is a
+  command, with no wake word, until "Coco, don't listen". While she talks, plus 0.4 s after, the mic is
+  ignored (except "hey Coco", which cuts her off), so with speakers she doesn't answer her own voice.
+- **Half-finished commands wait:** a command ending on "for", "from", "the", "called"... waits up to 4 s
+  for the rest, and the two are joined ("Search my email for Palmtree Logbook").
+- **Garbage filter:** speech-to-text's own confidence (mean token probability). On synthetic speech, real
+  commands scored 0.89-0.99 (even quiet and noisy), far-off chatter 0.42, mumbling 0.60, and a short garbage
+  fragment 0.81. Dropped below 0.70, or below 0.88 for 1-3 words; the terminal says "didn't catch that clearly".
+- **Padding:** each stretch of speech gets 0.25 s from before it (Silero starts ~30 ms late).
+- **Spotter fix (also "hey Coco"):** whether the keyword spotter catches a phrase depended on where it fell
+  across the model's 0.64 s chunks. One stream caught 66/96 positions; 4 streams offset by 0.16 s catch
+  "Coco, listen" 93/96 and "Coco, don't listen" 95/96, for ~9% of one core. "hey Coco" stayed at 80/96: one
+  voice is borderline however it's split, and boosting it added false triggers. Known false trigger:
+  "Coco list**ened**" turns listening on (the spotter matches word pieces).
+- What didn't matter: volume normalization changed nothing. What hurts names is the speech-to-noise ratio:
+  an unusual surname survived down to -20 dBFS speech over a -56 dBFS floor, and was garbled at -35. So a mic
+  close to you matters more than the gain.
+- End to end (4 synthetic voices, the session's commands with pauses and background chatter): every
+  command right, joined where it should be, chatter ignored, off and on again.
+
+`tools/mic_check.py` tests a mic without starting the LLM: the connected mics, a live level meter with a
+verdict (silent / very quiet / quiet but usable / good / clipping), and with `--listen` the wake word and
+transcripts with timings and how loud you were. Use it for the live test below.
 
 **Still to do (plan section 4):** a live test on your voice and room; word error rate on ~30 of your
 recorded commands; the threshold for false wake-ups (an hour of normal room noise); CPU contention with

@@ -1,6 +1,7 @@
 @echo off
 rem ============================================================================
-rem  Double-click to start Coco. "coco.bat --voice" to talk to her, "coco.bat --speak" to hear her replies.
+rem  Double-click to start Coco: she listens ("hey Coco") and talks, on the Windows default mic and speakers.
+rem  "coco.bat --text" for typing only, "coco.bat --speak" to hear her but type, "--mic"/"--speaker" to pick devices.
 rem    1. Checks Python, Node.js (for the notes MCP server) and the Python packages,
 rem       and starts the SearXNG container for web search if Docker Desktop is running
 rem    2. Starts llama-server in its own minimized window (unless it's already running)
@@ -39,16 +40,26 @@ if errorlevel 1 (
     python -m pip install -r src\loop\requirements.txt || goto :fail
 )
 
-rem ---- 1a. Voice (only with --voice or --speak, e.g. "coco.bat --voice"): packages and models ----
+rem ---- 1a. Voice: on by default (she listens and talks, on the Windows default mic and speakers).
+rem      "coco.bat --text" = typing only; "coco.bat --speak" = she talks, you type. Packages and models here ----
 set "COCO_ARGS=%*"
-if not defined COCO_ARGS goto :voice_done
-echo %COCO_ARGS% | findstr /i /c:"--voice" /c:"--speak" >nul || goto :voice_done
+if not defined COCO_ARGS (set "COCO_ARGS=--voice" & goto :voice_check)
+echo %COCO_ARGS% | findstr /i /c:"--text" >nul && (set "COCO_ARGS=%COCO_ARGS:--text=%" & goto :voice_done)
+echo %COCO_ARGS% | findstr /i /c:"--voice" /c:"--speak" >nul || set "COCO_ARGS=--voice %COCO_ARGS%"
+:voice_check
 python -c "import sounddevice, sherpa_onnx, soxr, kokoro_onnx, pocket_tts" >nul 2>nul
 if errorlevel 1 (
     echo Installing voice requirements...
-    python -m pip install -r src\loop\requirements-voice.txt || goto :fail
+    python -m pip install -r src\loop\requirements-voice.txt || goto :voice_off
 )
-python tools\download_speech_models.py || goto :fail
+python tools\download_speech_models.py || goto :voice_off
+goto :voice_done
+rem Voice couldn't be set up: start her for typing instead of not at all
+:voice_off
+echo Voice is off: setting it up failed ^(see above^). Starting Coco for typing.
+rem (each only while COCO_ARGS isn't empty: on an empty variable, batch keeps the ":--speak=" text literally)
+if defined COCO_ARGS set "COCO_ARGS=%COCO_ARGS:--voice=%"
+if defined COCO_ARGS set "COCO_ARGS=%COCO_ARGS:--speak=%"
 :voice_done
 
 rem ---- 1b. Web search (optional): the coco-searxng Docker container, see docs\mcp-setup.md ----
