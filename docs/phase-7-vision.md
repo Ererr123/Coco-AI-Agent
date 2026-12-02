@@ -77,7 +77,7 @@ there's an open bug where cached prompts fail to restore.
 1. **Cheap paths.** `screen_server.py` (MCP) with `active_window` (UI Automation) and
    `read_screen_text` (OCR, active window or full screen). Test Windows OCR first; the fallback is
    RapidOCR. New tool group "screen" (keywords: screen, window, see, look, this error...).
-   **Status: built** (`src/loop/screen_server.py`, 13 tests in `tests/test_screen_server.py`, packages in
+   **Status: built** (`src/loop/servers/screen_server.py`, 13 tests in `tests/test_screen_server.py`, packages in
    `requirements-vision.txt`). Window title and app come from plain Win32 calls, so `active_window` works
    even without the packages. The window crop is clipped to its monitor (maximized windows report 8 px
    past the edge). Tool group "screen" loads on screen/window/dialog words or "look at this", "see that",

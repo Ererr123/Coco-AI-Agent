@@ -63,7 +63,7 @@
     "personal": {
       "description": "Coco's own memory server (personal_server.py). Only touches the memory file.",
       "command": "{python}",
-      "args": ["{here}/personal_server.py", "--memory-file", "{memory_file}"],
+      "args": ["{here}/servers/personal_server.py", "--memory-file", "{memory_file}"],
       "log_payloads": true,
       "tools": {
         "remember": {
@@ -147,7 +147,7 @@
       "description": "Coco's own read-only Gmail server (gmail_server.py). Requests only the gmail.readonly scope; credentials live in %APPDATA%\\coco, outside the repo. Off by default: enable in mcp_servers.local.json after running gmail_server.py --authorize.",
       "enabled": false,
       "command": "{python}",
-      "args": ["{here}/gmail_server.py"],
+      "args": ["{here}/servers/gmail_server.py"],
       "log_payloads": false,
       "untrusted_content": true,
       "tools": {
@@ -233,7 +233,7 @@
       "description": "Coco's own screen server (screen_server.py, phase 7): window title and control text (Win32, UI Automation) and Windows OCR. Looks only when a tool is called: by default the window the user was using (Coco's own console skipped), or any open window by name, the whole screen, or all windows when asked; screenshots stay in memory. Look only: no clicking or typing. Needs requirements-vision.txt. Off by default.",
       "enabled": false,
       "command": "{python}",
-      "args": ["{here}/screen_server.py", "--llama-server", "{root}/llama-b12321-bin-win-vulkan-x64/llama-server.exe",
+      "args": ["{here}/servers/screen_server.py", "--llama-server", "{root}/llama-b12321-bin-win-vulkan-x64/llama-server.exe",
                "--log-dir", "{root}/logs"],
       "timeout": 240,
       "_timeout": "look_at_screen starts the vision model (Qwen3-VL-8B, on a free local port) on the first look; it stops after 5 idle minutes.",
@@ -259,7 +259,7 @@
       "description": "Coco's own read-only Stack Overflow server (stackoverflow_server.py) on the public Stack Exchange API. Free and keyless (~300 requests/day per IP); a free app key in STACKEXCHANGE_KEY raises it to 10,000 (see docs/mcp-setup.md). Off by default.",
       "enabled": false,
       "command": "{python}",
-      "args": ["{here}/stackoverflow_server.py"],
+      "args": ["{here}/servers/stackoverflow_server.py"],
       "log_payloads": true,
       "untrusted_content": true,
       "tools": {

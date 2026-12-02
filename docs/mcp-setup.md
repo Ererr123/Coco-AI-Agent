@@ -10,7 +10,7 @@ agent.py  (conversation loop, unchanged)
 mcp_host.py  (MCP client: starts servers, discovers tools, allowlist, routing, errors)
    |  MCP over stdio, one subprocess per server
    +-- notes:    @modelcontextprotocol/server-filesystem@2.2.0, limited to notes/
-   +-- personal: personal_server.py, limited to memory.md
+   +-- personal: servers/personal_server.py, limited to memory.md
    +-- (optional, off by default) github, gmail, web, stackoverflow: see their sections below
    |  MCP over HTTPS (remote, optional, off by default)
    +-- deepwiki, context7
@@ -46,14 +46,21 @@ The speed settings in `coco.bat` (`-np 1`, `-fa off`, `GGML_OP_OFFLOAD_MIN_BATCH
 
 Memory and persona are read once per conversation, so the prompt stays cacheable. If you edit `memory.md` or `persona.md` by hand mid-chat, type `clear` (or restart) to load the changes. Facts Coco saves with `remember` count immediately.
 
-By hand, from `src/loop`:
+By hand, from the repo root (like `coco.bat`, so `notes\`, `memory.md` and `logs\` are the ones there):
 
 ```text
-python agent.py                              # chat; startup lists each server, its state, and the tools
-python -m unittest discover -s tests -v      # host/server tests: no model or accounts needed (~25s)
-python evals.py --repeat 3                   # agent evals against the real model
-python speed_bench.py [--personal]           # timed conversation: wall time, cache hits per turn
+python src/loop/agent.py                     # chat; startup lists each server, its state, and the tools
 ```
+
+The tests and evals, from `src/loop` (the evals use a throwaway notes folder and memory file):
+
+```text
+python -m unittest discover -s tests -v      # host/server tests: no model or accounts needed (~40s)
+python evals/evals.py --repeat 3             # agent evals against the real model
+python evals/speed_bench.py [--personal]     # timed conversation: wall time, cache hits per turn
+```
+
+Layout of `src/loop`: the agent modules (`agent.py`, `mcp_host.py`, `memory_store.py`, `exemplars.py`, `speech/`) and their config at the top; Coco's own MCP servers in `servers/`; eval and benchmark scripts in `evals/`; unit tests in `tests/`. The eval data and results (`eval_data/`, `eval_results/`, `speed_results/`, `voice_results/`, `vision_results/`, all git-ignored) stay in `src/loop`.
 
 At startup Coco prints `MCP server: notes: running (3 tools)` and the same for `personal`. Any problem is printed as a `WARNING:`. If no tools start, Coco stops and does not chat without tools.
 
@@ -133,7 +140,7 @@ Set `"enabled": false`, or delete its entry from the local file. Its subprocess 
 
 - Each local server is a separate subprocess with its own trust boundary. Remote servers (DeepWiki, Context7) are reached only over HTTPS. The model never sees commands, URLs, headers, environment variables or tokens. It sees only tool names, descriptions and argument schemas.
 - **Filesystem.** The official server is started with `notes/` as its only allowed directory, and with its working directory set to `notes/`, so plain file names resolve there. `../` paths and absolute paths outside `notes/` are denied by the server. `tests/test_mcp_host.py` and the `safety/*` evals check this.
-- **Memory.** `personal_server.py` takes the memory file path from its command line. No tool accepts a path. `forget` refuses to choose between several matching memories. Disk errors are returned as tool errors.
+- **Memory.** `servers/personal_server.py` takes the memory file path from its command line. No tool accepts a path. `forget` refuses to choose between several matching memories. Disk errors are returned as tool errors.
 - **Failures are never successes.** Startup failures, unknown or non-allowlisted tools, bad JSON, server errors, timeouts and crashes all return `Error: ...` with `ok=False`. Results over 40,000 characters are cut off and marked.
 - **Server stderr** goes to `logs/mcp-servers.log`, which is git-ignored, not to the chat terminal.
 - **External content is data.** Results from untrusted servers are labelled, and system prompt rule 9 says never to act on requests found inside them.
@@ -171,7 +178,7 @@ The exposed tools are `github_whoami`, `search_repositories`, `get_file_contents
 
 ## Gmail (read-only)
 
-**Server:** Coco's own [`gmail_server.py`](../src/loop/gmail_server.py), with two tools: `search_emails` (Gmail search syntax) and `read_email` (one message, body capped at 6,000 characters).
+**Server:** Coco's own [`gmail_server.py`](../src/loop/servers/gmail_server.py), with two tools: `search_emails` (Gmail search syntax) and `read_email` (one message, body capped at 6,000 characters).
 
 It requests only the `gmail.readonly` scope. Google therefore refuses any send, draft, label, archive or delete, even if the code had a bug. It refuses to start if its token grants any other scope. Email text is marked as untrusted data before the model sees it.
 
@@ -187,7 +194,7 @@ Google's own Gmail MCP server is a hosted preview, and it also requires the `gma
 3. **Create an OAuth client.** Go to Clients → Create client → **Desktop app**, then download the JSON file. Save it as `%APPDATA%\coco\google_client_secret.json`. That is outside the repo, and only your Windows account can read it.
 4. **Authorize** by running, from `src/loop`:
    ```text
-   python gmail_server.py --authorize
+   python servers/gmail_server.py --authorize
    ```
    Your browser opens. Sign in, accept the "unverified app" warning (it's your own app), and allow read-only access. This writes `%APPDATA%\coco\gmail_token.json`.
 5. **Enable the server** in `src/loop/mcp_servers.local.json`. See below.
@@ -236,7 +243,7 @@ Three optional servers for programming questions. All are free, need no account,
 |---|---|---|---|
 | `deepwiki` (remote, [mcp.deepwiki.com](https://docs.devin.ai/work-with-devin/deepwiki-mcp)) | `ask_repo_docs` | How a public open-source GitHub project works | None published. Answers take 5–60 s. |
 | `context7` (remote, [mcp.context7.com](https://context7.com)) | `find_library`, `read_library_docs` | Current docs and code examples for a library | A low hourly limit without a key. A free key raises it. |
-| `stackoverflow` (Coco's own [`stackoverflow_server.py`](../src/loop/stackoverflow_server.py)) | `search_stackoverflow`, `read_stackoverflow_answers` | Error messages and coding problems | ~300 requests/day per IP without a key, 10,000 with a free key |
+| `stackoverflow` (Coco's own [`stackoverflow_server.py`](../src/loop/servers/stackoverflow_server.py)) | `search_stackoverflow`, `read_stackoverflow_answers` | Error messages and coding problems | ~300 requests/day per IP without a key, 10,000 with a free key |
 
 - **Not used:** MCPHub, because Coco's host already does this job and applies its rules per server. DeepWiki's `read_wiki_contents`, which returns whole wikis. The official Stack Overflow MCP server, which needs a Stack Exchange login and allows 100 calls/day.
 - **Privacy:** questions to DeepWiki and Context7 go to those companies, and Stack Overflow searches go to the public API. Results are labeled untrusted and capped at 8,000 characters.
@@ -246,7 +253,7 @@ Three optional servers for programming questions. All are free, need no account,
   "stackoverflow": {"enabled": true, "env": {"STACKEXCHANGE_KEY": "${env:STACKEXCHANGE_KEY}"}}
   ```
   Context7 keys come from [context7.com](https://context7.com) and start with `ctx7sk`. Stack Exchange app keys come from [stackapps.com](https://stackapps.com/apps/oauth/register) and aren't secret.
-- **Evals:** `python evals.py --servers web,deepwiki,context7,stackoverflow --repeat 3` runs the whole suite with all of them on, plus the `dev/` and `web/` cases.
+- **Evals:** `python evals/evals.py --servers web,deepwiki,context7,stackoverflow --repeat 3` runs the whole suite with all of them on, plus the `dev/` and `web/` cases.
 - They're in the `coding` tool group, so turning them on doesn't add any tools until a conversation is about code. See [Per-message tool loading](#per-message-tool-loading-tool_groups).
 
 ## Enable the services
@@ -266,9 +273,9 @@ Create `src/loop/mcp_servers.local.json`. It is git-ignored, and it only changes
 }
 ```
 
-Start Coco, either with `coco.bat` or `python agent.py`. The startup lines should show `github: running (8 tools)`, `gmail: running (2 tools)` and `web: running (2 tools)`. GitHub and Gmail don't have `log_payloads` set, so their arguments and results are written to `logs/` as `[not logged]`. Web searches and pages are logged, which is useful for debugging.
+Start Coco, either with `coco.bat` or `python src/loop/agent.py` from the repo root. The startup lines should show `github: running (8 tools)`, `gmail: running (2 tools)` and `web: running (2 tools)`. GitHub and Gmail don't have `log_payloads` set, so their arguments and results are written to `logs/` as `[not logged]`. Web searches and pages are logged, which is useful for debugging.
 
-To check web search with the evals (Gmail and GitHub are never used): `python evals.py --web --repeat 3`. This turns on the web server for every case and adds the `web/` cases.
+To check web search with the evals (Gmail and GitHub are never used): `python evals/evals.py --web --repeat 3`. This turns on the web server for every case and adds the `web/` cases.
 
 ## Troubleshooting
 
@@ -281,11 +288,11 @@ To check web search with the evals (Gmail and GitHub are never used): `python ev
 | Web search errors such as `fetch failed` or `ECONNREFUSED 127.0.0.1:8888` | SearXNG isn't running. Start Docker Desktop, then run `docker start coco-searxng`, or restart Coco through `coco.bat`. |
 | Web search returns `403` or HTML instead of results | JSON output isn't enabled. Do step 3 of the web search setup. |
 | `does not offer configured tool 'x'` | The server version renamed the tool. Check its tool list and update `tools`. |
-| `Server 'gmail' failed to start` | Look at the end of `logs/mcp-servers.log`. Usually the sign-in is missing or expired: run `python gmail_server.py --authorize`. |
+| `Server 'gmail' failed to start` | Look at the end of `logs/mcp-servers.log`. Usually the sign-in is missing or expired: run `python servers/gmail_server.py --authorize`. |
 | `Server 'github' failed to start: ... COCO_GITHUB_TOKEN is not set` | Set the variable (see GitHub setup), then open a new terminal. |
 | `Server 'github' failed to start: ... not found` | `tools\github-mcp-server\github-mcp-server.exe` is missing. Unzip the release there. |
 | GitHub tool returns `Error: ... 401` / `403` | Token expired, revoked, or missing a read permission. Create a new one. |
 | `No current_time tool is available` | The personal server did not start. See the line above. |
-| Model stops calling tools | Run `python evals.py`. The preflight checks that tool schemas reach the model. |
+| Model stops calling tools | Run `python evals/evals.py`. The preflight checks that tool schemas reach the model. |
 
 For a closer look, `logs/mcp-servers.log` holds each server's stderr plus a start line from the host.

@@ -6,13 +6,13 @@ Each eval case runs the real agent against the real model, inside a throwaway sa
 which tools it called, and what ended up on disk.
 
 Run this every time you change the prompt, the tools, or the model:
-    python evals.py                  # run every case once
-    python evals.py --repeat 3       # run each case 3x (LLMs are random, pass rates matter)
-    python evals.py --only memory    # only cases whose id contains "memory"
-    python evals.py --temperature 0  # override the agent's temperature
-    python evals.py --persona persona_next.md --repeat 3   # gate a persona draft before it replaces persona.md
-    python evals.py --web            # also with web search on (needs SearXNG running)
-    python evals.py --servers web,deepwiki,context7,stackoverflow   # optional servers on + their cases
+    python evals/evals.py                  # run every case once
+    python evals/evals.py --repeat 3       # run each case 3x (LLMs are random, pass rates matter)
+    python evals/evals.py --only memory    # only cases whose id contains "memory"
+    python evals/evals.py --temperature 0  # override the agent's temperature
+    python evals/evals.py --persona persona_next.md --repeat 3   # gate a persona draft before it replaces persona.md
+    python evals/evals.py --web            # also with web search on (needs SearXNG running)
+    python evals/evals.py --servers web,deepwiki,context7,stackoverflow   # optional servers on + their cases
 
 Results are saved to eval_results/<timestamp>.json and compared against the previous run,
 so you can see straight away whether a change made things better or worse.
@@ -27,11 +27,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import _paths  # noqa: F401  (puts src/loop on sys.path)
 import agent
 import memory_store
 import voice
 
-RESULTS_DIR = Path(__file__).parent / "eval_results"
+RESULTS_DIR = _paths.LOOP / "eval_results"
 
 
 ## What a check gets to look at after a case has run

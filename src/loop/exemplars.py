@@ -170,7 +170,6 @@ DANGER_NOTE = ("The user may be in danger. Drop the act completely: take it seri
                "now, and point them to real help (call or text 988 in the US, or local emergency services).")
 TASK_TAGS = {"remember": "remember", "forget": "forget", "write_file": "write", "read_file": "read",
              "list_notes": "list", "current_time": "time"}
-PICTURE_TOOL = "look_at_screen"
 
 
 def _latest_picture(history: list[dict]) -> str | None:

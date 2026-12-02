@@ -1,4 +1,4 @@
-# Screen server (screen_server.py, phase 7). Windows only.
+# Screen server (servers/screen_server.py, phase 7). Windows only.
 mss>=10.0                 # screenshots
 uiautomation>=2.0.20      # text of buttons, labels, lists (Windows UI Automation)
 # Windows' built-in OCR engine (Windows.Media.Ocr) through the PyWinRT bindings
@@ -9,5 +9,5 @@ winrt-Windows.Storage.Streams>=3.0
 winrt-Windows.Globalization>=3.0
 winrt-Windows.Foundation>=3.0
 winrt-Windows.Foundation.Collections>=3.0
-# Vision evals only (vision_evals.py draws its test images)
+# Evals only: evals/vision_evals.py draws its test images, evals/picture_evals.py reads the picture set
 pillow>=11.0

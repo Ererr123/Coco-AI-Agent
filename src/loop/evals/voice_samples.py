@@ -2,9 +2,9 @@
 Voice side-by-side: the same 20 everyday prompts, answered by Coco, saved under a label, so two
 personas (or sampler settings) can be compared by reading them, not just by numbers.
 
-    python voice_samples.py run old                  # with the current persona.md
-    python voice_samples.py run new --persona persona.v2.md
-    python voice_samples.py compare old new          # writes voice_results/old_vs_new.md
+    python evals/voice_samples.py run old                  # with the current persona.md
+    python evals/voice_samples.py run new --persona persona.v2.md
+    python evals/voice_samples.py compare old new          # writes voice_results/old_vs_new.md
 
 Runs in a sandbox (sample notes and memory; Gmail/GitHub are never used). Temperature is
 Coco's real one (agent.TEMPERATURE) unless --temperature is given, and each prompt is answered --samples times; the sheet shows the first
@@ -17,11 +17,12 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+import _paths  # noqa: F401  (puts src/loop on sys.path)
 import agent
 import memory_store
 import voice
 
-RESULTS_DIR = Path(__file__).parent / "voice_results"
+RESULTS_DIR = _paths.LOOP / "voice_results"
 
 NOTES = {"shopping.txt": "eggs, oat milk, flour, coffee beans",
          "ideas.md": "# Ideas\n- learn to sew\n- start a book club"}

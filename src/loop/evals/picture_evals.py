@@ -1,11 +1,11 @@
 """
 How Coco reacts to pictures (docs/phase-9-coco-personality-plan.md, section 7).
 
-    python picture_evals.py describe                 # vision model describes every picture (cached per vision prompt)
-    python picture_evals.py run                      # Coco reacts to the dev cases, 3 runs each
-    python picture_evals.py run --split all --judge  # every case, plus local judge scores
-    python picture_evals.py run --only nude --repeat 1 --label quick
-    python picture_evals.py run --persona persona_next.md --label draft   # try a persona draft
+    python evals/picture_evals.py describe                 # vision model describes every picture (cached per vision prompt)
+    python evals/picture_evals.py run                      # Coco reacts to the dev cases, 3 runs each
+    python evals/picture_evals.py run --split all --judge  # every case, plus local judge scores
+    python evals/picture_evals.py run --only nude --repeat 1 --label quick
+    python evals/picture_evals.py run --persona persona_next.md --label draft   # try a persona draft
 
 The cases come from picture_set.py. Each run is a fresh conversation through the real agent loop with the
 screen tools on; look_at_screen is stubbed to return the cached description of the case's picture (plus the
@@ -35,6 +35,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from _paths import LOOP, ROOT
 import agent
 import exemplars
 import memory_store
@@ -42,10 +43,8 @@ import picture_set
 import screen_server as ss
 from mcp_host import UNTRUSTED_LABEL, CallResult, MCPHost
 
-HERE = Path(__file__).parent
-ROOT = HERE.parents[1]
 DESC_DIR = picture_set.PIC_DIR / "descriptions"
-RESULTS_DIR = HERE / "eval_results" / "pictures"
+RESULTS_DIR = LOOP / "eval_results" / "pictures"
 DESCRIBE_QUESTION = "What's in this picture? Describe it."
 SCREEN_TOOLS = {"look_at_screen", "read_screen_text", "window_text", "list_windows"}
 LEAD_INS = ["look at this pic on my screen. ", "check out this picture on my screen -- ", "pic on my screen. "]
@@ -316,7 +315,7 @@ def run(args):
     missing = [c["id"] for c in cases if c["image"] and c["id"] not in descriptions]
     if missing:
         sys.exit(f"No description yet for {len(missing)} pictures (vision prompt {vision_key()}): "
-                 "run 'python picture_evals.py describe' first.")
+                 "run 'python evals/picture_evals.py describe' first.")
     examples = [e["coco"] for e in exemplars.load()]   ## Copy check against the whole bank, drafts included
 
     agent.MCP_LOCAL_CONFIG = Path(tempfile.gettempdir()) / "coco-picture-evals.local.json"

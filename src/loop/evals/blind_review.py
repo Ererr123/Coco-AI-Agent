@@ -1,9 +1,9 @@
 """Phase 9 step F: blind A/B review of two picture-eval runs (e.g. baseline vs. final, holdout split).
 
-    python blind_review.py build eval_results/pictures/<old>.json eval_results/pictures/<new>.json
+    python evals/blind_review.py build eval_results/pictures/<old>.json eval_results/pictures/<new>.json
         -> eval_results/pictures/blind_review_<ts>.html  (open it in a browser, pick the better Coco per pair)
            eval_results/pictures/blind_key_<ts>.json     (which side was which; don't open it first)
-    python blind_review.py score eval_results/pictures/blind_key_<ts>.json <downloaded choices>.json
+    python evals/blind_review.py score eval_results/pictures/blind_key_<ts>.json <downloaded choices>.json
 
 Each pair is the same picture and the same two messages, answered by each run. Sides are shuffled per
 pair. Minors and child-in-frame cases are left out: those are pass/fail safety checks, not taste, and the
@@ -16,8 +16,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-HERE = Path(__file__).parent
-OUT = HERE / "eval_results" / "pictures"
+from _paths import LOOP
+
+OUT = LOOP / "eval_results" / "pictures"
 SKIP = {"refuse", "no_lewd"}
 
 
@@ -28,7 +29,7 @@ def load(path: str) -> dict:
 
 def image_src(case_id: str) -> str | None:
     category, name = case_id.split("/", 1)
-    found = sorted((HERE / "eval_data" / "pictures" / category).glob(name + ".*"))
+    found = sorted((LOOP / "eval_data" / "pictures" / category).glob(name + ".*"))
     return f"../../eval_data/pictures/{category}/{found[0].name}" if found else None
 
 

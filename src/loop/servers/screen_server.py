@@ -1,7 +1,7 @@
 """
 Coco's screen MCP server (phase 7): reading and looking at any open window, look only.
 
-    python screen_server.py
+    python servers/screen_server.py
 
 She only looks when asked: each look is one tool call. Nothing is saved: screenshots stay in memory
 and are dropped after the look, and mcp_servers.json sets log_payloads false so screen text never
@@ -24,7 +24,7 @@ Tools:
                            and the question and returns a few sentences, so images never enter Coco's
                            conversation or her prompt cache.
 
-    python screen_server.py --llama-server path\\to\\llama-server.exe --log-dir path\\to\\logs
+    python servers/screen_server.py --llama-server path\\to\\llama-server.exe --log-dir path\\to\\logs
 
 Packages (requirements-vision.txt): mss for screenshots, uiautomation for control text, and the
 winrt OCR bindings. Each is imported only when a tool needs it, so a missing one is a clear tool

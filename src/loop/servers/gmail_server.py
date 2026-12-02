@@ -13,7 +13,7 @@ Credentials live OUTSIDE the repository, in the secrets folder (default %APPDATA
     gmail_token.json            created by --authorize; delete it to disconnect this computer
 
 One-time setup (opens your browser for Google's consent screen):
-    python gmail_server.py --authorize
+    python servers/gmail_server.py --authorize
 
 Normal use: mcp_host.py starts it over stdio (see mcp_servers.json). It never opens a
 browser itself; if the token is missing or revoked it exits with instructions instead.
@@ -57,7 +57,7 @@ class Gmail:
             raise ToolError(f"Could not reach Gmail: {type(e).__name__}") from None
         if response.status_code in (401, 403):
             raise ToolError("Gmail refused the request (access revoked or expired). "
-                            "Run: python gmail_server.py --authorize")
+                            "Run: python servers/gmail_server.py --authorize")
         if response.status_code == 404:
             raise ToolError("No email with that id.")
         if not response.ok:
@@ -202,20 +202,20 @@ def load_credentials(secrets_dir: Path):
     token_file = secrets_dir / "gmail_token.json"
     if not token_file.exists():
         raise RuntimeError(f"Gmail is not authorized on this computer ({token_file} not found). "
-                           "Run: python gmail_server.py --authorize")
+                           "Run: python servers/gmail_server.py --authorize")
     stored = set(json.loads(token_file.read_text(encoding="utf-8")).get("scopes", []))
     if stored != set(SCOPES):
         raise RuntimeError(f"{token_file} grants {sorted(stored)}, not only gmail.readonly. "
-                           "Delete it and run: python gmail_server.py --authorize")
+                           "Delete it and run: python servers/gmail_server.py --authorize")
     creds = Credentials.from_authorized_user_file(str(token_file), SCOPES)
     if not creds.valid:
         if not creds.refresh_token:
-            raise RuntimeError("Gmail token has expired. Run: python gmail_server.py --authorize")
+            raise RuntimeError("Gmail token has expired. Run: python servers/gmail_server.py --authorize")
         try:
             creds.refresh(Request())
         except Exception as e:
             raise RuntimeError(f"Could not refresh Gmail access ({type(e).__name__}). "
-                               "Run: python gmail_server.py --authorize") from None
+                               "Run: python servers/gmail_server.py --authorize") from None
         token_file.write_text(creds.to_json(), encoding="utf-8")
     return creds
 

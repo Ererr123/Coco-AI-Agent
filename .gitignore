@@ -42,5 +42,5 @@ node_modules/
 # Downloaded models (speech etc.): large, re-downloadable
 models/
 
-# Picture set for persona evals (some are nudes; re-downloadable with picture_set.py download)
+# Picture set for persona evals (some are nudes; re-downloadable with evals/picture_set.py download)
 src/loop/eval_data/
