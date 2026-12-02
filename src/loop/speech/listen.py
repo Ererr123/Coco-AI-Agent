@@ -8,8 +8,9 @@ which cuts her off), so with speakers she doesn't answer her own voice.
   Wake word  sherpa-onnx keyword spotter (zipformer, GigaSpeech, 3.3 M parameters). It takes any phrase
              made of its word pieces, so "hey Coco" works without training a model. Only this tiny model
              runs all the time; nothing is transcribed until it fires.
-  End of     Silero VAD: the command ends after END_SILENCE seconds of quiet.
-  speech
+  End of     Silero VAD: the command ends after END_SILENCE seconds of quiet. With Smart Turn (speech/turn.py,
+  speech     models/turn/), after only SHORT_SILENCE when it hears a finished sentence; when it hears an
+             unfinished one, it waits UNFINISHED_WAIT more for the rest.
   Speech to  Parakeet TDT 0.6B (int8, sherpa-onnx), ~12x real time on this CPU, the same words as
   text       Whisper large-v3-turbo on the dataset check (tools/voice_dataset_transcribe.py).
 
@@ -45,6 +46,11 @@ LISTEN_KEYWORDS = ("▁CO CO ▁LI S T EN @listen_on\n"
 
 LISTEN_TIMEOUT = 6.0   ## After the wake word: give up if no speech starts within this many seconds
 END_SILENCE = 0.9      ## Quiet this long ends the command (short pauses mid-sentence don't)
+## With Smart Turn: a stretch of speech ends after this much quiet, and the turn model decides whether the user
+## is done (sent ~0.5 s sooner than END_SILENCE) or mid-thought (wait UNFINISHED_WAIT more, then send anyway)
+SHORT_SILENCE = 0.4
+UNFINISHED_WAIT = 1.2
+TURN_DONE = 0.5        ## Smart Turn's own threshold
 ## A command that stops on a word like "for" or "from" isn't finished ("search my email for... [thinking]"):
 ## wait this much longer for the rest, and join the two
 CONTINUE_WAIT = 4.0
@@ -156,11 +162,11 @@ class WakeWord:
             self.streams.append(stream)
 
 
-def make_vad():
+def make_vad(silence: float = END_SILENCE):
     import sherpa_onnx
     config = sherpa_onnx.VadModelConfig(
         silero_vad=sherpa_onnx.SileroVadModelConfig(
-            model=str(VAD_MODEL), threshold=0.5, min_silence_duration=END_SILENCE,
+            model=str(VAD_MODEL), threshold=0.5, min_silence_duration=silence,
             min_speech_duration=0.25, max_speech_duration=MAX_COMMAND),
         sample_rate=RATE)
     return sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=MAX_COMMAND + 5)
@@ -307,7 +313,7 @@ class Listener:
 
     def __init__(self, source, on_command, on_wake=None, on_nothing=None, transcriber=None, wake=None,
                  on_silent=None, on_sound_back=None, on_mic_lost=None, on_mic_back=None, on_switch=None,
-                 on_unsure=None, busy=None, vad=None):
+                 on_unsure=None, busy=None, vad=None, turn=None):
         self.source = source
         self.on_command, self.on_wake, self.on_nothing = on_command, on_wake, on_nothing
         self.on_silent, self.on_sound_back = on_silent, on_sound_back
@@ -323,7 +329,8 @@ class Listener:
         self.listen_peak = 0.0            ## Loudest sample while listening for a command
         self.transcribe = transcriber or Transcriber()
         self.wake = wake or WakeWord()
-        self.vad = vad or make_vad()
+        self.turn = turn                  ## Smart Turn detector (speech/turn.py), or None: END_SILENCE only
+        self.vad = vad or make_vad(SHORT_SILENCE if turn else END_SILENCE)
         self.manual = threading.Event()
         self.paused = threading.Event()   ## Set: the mic is ignored entirely
         self.last = {}                    ## Timings of the last command, for measuring
@@ -355,6 +362,8 @@ class Listener:
         self.tape = collections.deque(maxlen=int((MAX_COMMAND + 5) * RATE / 512))
         self.fed = 0               ## Samples fed to the VAD since its reset (its segments count from there)
         self.pending = None        ## A command that stopped on "for", "from"...: waiting for the rest
+        self.pending_audio = None  ## Its audio, so the turn model hears the whole command
+        self.pending_wait = CONTINUE_WAIT
         self.pending_frames = 0
         self.wake_in_speech = False   ## "hey Coco" is in what's being captured: strip it from the transcript
 
@@ -398,15 +407,26 @@ class Listener:
                 continue
             ## "Search my email for." + "Palmtree Logbook." -> "Search my email for Palmtree Logbook."
             text = f"{self.pending.rstrip(' .?!,')} {text}" if self.pending else text
-            if dangling(text) and not final:
-                self.pending, self.pending_frames = text, 0
-                continue
-            self.pending = None
+            audio = samples if self.pending_audio is None else np.concatenate([self.pending_audio, samples])
+            if not final:
+                wait = None
+                if dangling(text):
+                    wait = CONTINUE_WAIT
+                elif self.turn:
+                    t0 = time.perf_counter()
+                    done = self.turn(audio)
+                    self.last.update(turn_p=round(done, 2), turn_ms=round((time.perf_counter() - t0) * 1000))
+                    if done < TURN_DONE:
+                        wait = UNFINISHED_WAIT
+                if wait is not None:
+                    self.pending, self.pending_audio, self.pending_frames, self.pending_wait = text, audio, 0, wait
+                    continue
+            self.pending = self.pending_audio = None
             return text
         ## Waited long enough for the rest of a half-finished command: send what there is
-        if self.pending is not None and (final or (self.pending_frames * 512 / RATE > CONTINUE_WAIT
+        if self.pending is not None and (final or (self.pending_frames * 512 / RATE > self.pending_wait
                                                    and not self.vad.is_speech_detected())):
-            text, self.pending = self.pending, None
+            text, self.pending, self.pending_audio = self.pending, None, None
             return text
         return None
 

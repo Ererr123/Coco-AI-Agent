@@ -183,6 +183,11 @@ def set_tool_groups(groups: dict[str, dict]) -> None:
     tool_groups.clear()
     running = host.running_servers() if host else set()
     for name, spec in groups.items():
+        ## "always": loaded from the start, like an ungrouped server. Loading a group mid-conversation changes
+        ## the top of the prompt, so the whole conversation is read again (Gmail: 1,258 tokens, 7.4 s before
+        ## the first word in speed_bench; more in a long chat). Worth it for small, everyday groups.
+        if spec.get("always"):
+            continue
         servers = [s for s in spec["servers"] if s in running]
         if not servers:
             continue  ## None of its servers is on: nothing to load
@@ -409,6 +414,25 @@ def injected_memory(tool_args: str, asked: list[dict], this_turn: list[dict]) ->
 def wants_a_look(user_input: str) -> bool:
     """The user is plainly asking about what's on their screen (so she has to look before answering)."""
     return bool(LOOK_ASK.search(user_input))
+
+
+## Tools that take long enough that silence feels broken (phase 4, round 2): a look is ~11 s on the CPU, GitHub
+## up to ~30 s in a long chat (its tools load mid-conversation), the web and docs servers several seconds.
+## Gmail starts answering in ~8 s, so it gets no line.
+SLOW_TOOLS = {"look_at_screen"}
+SLOW_SERVERS = {"github", "web", "deepwiki", "context7", "stackoverflow"}
+LOOKING_LINES = ["Let me look.", "Hang on, looking.", "One sec, looking."]
+WAITING_LINES = ["One sec.", "Give me a second.", "Hang on, checking."]
+
+
+def waiting_line(tool_calls: list[dict]) -> str | None:
+    """A short line to say while a slow tool runs, or None when every call is quick."""
+    names = [tc["name"] for tc in tool_calls]
+    if any(n in SLOW_TOOLS for n in names):
+        return random.choice(LOOKING_LINES)
+    if host and any(host.server_of(n) in SLOW_SERVERS for n in names):
+        return random.choice(WAITING_LINES)
+    return None
 
 
 def last_user_index(history: list[dict]) -> int:
@@ -778,6 +802,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
     ## Look-first guard: asked about the screen, replies are held until look_at_screen has run (see LOOK_ASK)
     look_wanted = wants_a_look(user_input) and any(t["function"]["name"] in LOOK_TOOLS for t in tools)
     looked = False
+    acked = False       ## Said "one sec" this turn (slow tools only)
     for step in range(MAX_STEPS):
         record["steps"] = step + 1
         tools = tools_for(history)
@@ -934,6 +959,15 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                 for tc in reply.tool_calls
             ],
         })
+
+        ## A slow tool (a screen look, GitHub, the web): say a short "one sec" first, so her response starts
+        ## within a second instead of after 10-30 s of silence. Once per turn, and not if she already said
+        ## something before the call. Shown and spoken only; it's not part of the reply or the history.
+        if emit and not acked and not (reply.content and not holding):
+            line = waiting_line(reply.tool_calls)
+            if line:
+                acked = True
+                emit(line + "\n")
 
         ## Execute each tool call in the message and add the results to the history.
         for tool_call in reply.tool_calls:

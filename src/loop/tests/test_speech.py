@@ -266,10 +266,19 @@ class ScriptedText:
         return self.texts[k]
 
 
+class ScriptedTurn:
+    """Smart Turn stand-in: how finished each stretch of speech sounds, by the VAD's stretch number."""
+    def __init__(self, vad, probs: dict):
+        self.vad, self.probs = vad, probs
+    def __call__(self, audio):
+        return self.probs.get(self.vad.popped, 0.9)
+
+
 class Conversation(unittest.TestCase):
     FRAME_S = 512 / RATE
 
-    def run_listener(self, wake_at: dict, ends: dict, texts: dict, frames=600, busy_frames=(), confidence=None):
+    def run_listener(self, wake_at: dict, ends: dict, texts: dict, frames=600, busy_frames=(), confidence=None,
+                     turn=None):
         events, frame = [], [0]
 
         def busy():
@@ -286,9 +295,33 @@ class Conversation(unittest.TestCase):
                             on_unsure=lambda t: events.append(("unsure", t)),
                             on_switch=lambda on: listener.set_listening(on),
                             transcriber=ScriptedText(vad, texts, confidence), wake=CountingWake(wake_at),
-                            vad=vad, busy=busy)
+                            vad=vad, busy=busy, turn=turn and ScriptedTurn(vad, turn))
         listener.run()
         return events, listener
+
+    ## Smart Turn: an unfinished-sounding stretch waits for the rest; a finished one goes straight away
+    def test_unfinished_by_sound_waits_for_the_rest(self):
+        events, listener = self.run_listener({10: "hey_coco"}, {40: 1, 70: 2},
+                                             {1: "So the thing is when I", 2: "get home I want pasta."},
+                                             turn={1: 0.1, 2: 0.95})
+        self.assertEqual(events, ["So the thing is when I get home I want pasta."])
+        self.assertEqual(listener.last["turn_p"], 0.95)
+
+    def test_unfinished_by_sound_sent_if_nothing_follows(self):
+        wait = int(1.2 / self.FRAME_S) + 5
+        events, _ = self.run_listener({10: "hey_coco"}, {40: 1, 40 + wait + 50: 2},
+                                      {1: "So honestly", 2: "Never mind."}, turn={1: 0.1, 2: 0.9})
+        self.assertEqual(events, ["So honestly", "Never mind."])
+
+    def test_finished_by_sound_goes_straight_away(self):
+        events, _ = self.run_listener({10: "hey_coco"}, {40: 1, 60: 2},
+                                      {1: "What time is it?", 2: "Thanks."}, turn={1: 0.97, 2: 0.97})
+        self.assertEqual(events, ["What time is it?", "Thanks."])
+
+    def test_dangling_word_still_waits_even_if_it_sounds_finished(self):
+        events, _ = self.run_listener({10: "hey_coco"}, {40: 1, 100: 2},
+                                      {1: "Search my email for.", 2: "Palmtree Logbook."}, turn={1: 0.95, 2: 0.95})
+        self.assertEqual(events, ["Search my email for Palmtree Logbook."])
 
     def test_after_first_hey_coco_no_wake_word_needed(self):
         events, listener = self.run_listener({10: "hey_coco"}, {40: 1, 120: 2, 200: 3},

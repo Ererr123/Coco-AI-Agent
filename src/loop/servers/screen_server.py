@@ -305,13 +305,17 @@ class Desktop:
 VISION_REPO = "unsloth/Qwen3-VL-8B-Instruct-GGUF"
 VISION_MODEL_FILE = "Qwen3-VL-8B-Instruct-Q4_K_M.gguf"
 VISION_MMPROJ_FILE = "mmproj-F16.gguf"   ## F16, not BF16: Vulkan runs more of the F16 projector on the GPU
-VISION_IDLE_S = 300                      ## Stop the vision model after 5 idle minutes (frees ~6 GB)
+## Stop the vision model after this long unused (frees ~6 GB of RAM). It's started with the screen server
+## (--preload, on in mcp_servers.json) so the first look skips the 9-15 s start; 30 min keeps it warm through a
+## session. COCO_VISION_IDLE_MIN overrides it.
+VISION_IDLE_S = int(float(os.environ.get("COCO_VISION_IDLE_MIN", "30")) * 60)
 VISION_START_TIMEOUT_S = 180
 VISION_ANSWER_TIMEOUT_S = 150
-## The server shrinks bigger screenshots to this budget. Reading it is most of a look's time (~40 tok/s
-## with Coco's model on the GPU): 1024 = ~30 s for a 1080p window, 640 = ~13-18 s, same 6/6 vision evals.
+## The server shrinks bigger screenshots to this budget. Reading it is most of a look's time. CPU-only
+## (2026-12-02): 640 = 18.6 s per look, 448 = 13.6 s, 320 = 10.7 s, all 6/6 vision evals; at 320 the 46 test
+## pictures were described at the same length, with the same minors flags, losing only small details.
 ## Small text suffers first, which is fine: reading text is read_screen_text's job (OCR, under 1 s).
-VISION_IMAGE_MAX_TOKENS = 640
+VISION_IMAGE_MAX_TOKENS = int(os.environ.get("COCO_VISION_IMAGE_TOKENS", "320"))
 VISION_MAX_ANSWER_TOKENS = 300
 
 VISION_SYSTEM = (
@@ -395,6 +399,8 @@ class VisionWorker:
         self.last_used = 0.0
         self.lock = None        ## asyncio.Lock, made inside the server's event loop
         self.idle_task = None
+        self.ready = False      ## Answered a health check since it was started
+        self.started = 0.0
 
     def _command(self) -> list[str]:
         model = find_cached(VISION_REPO, VISION_MODEL_FILE)
@@ -406,7 +412,10 @@ class VisionWorker:
             raise ToolError(f"llama-server not found at {self.llama_server}.")
         return [self.llama_server, "-m", model, "--mmproj", mmproj, "--jinja", "-c", "4096", "-np", "1",
                 "--port", str(self.port), "--host", "127.0.0.1", "-fa", "off",
-                "--image-max-tokens", str(VISION_IMAGE_MAX_TOKENS)]
+                "--image-max-tokens", str(VISION_IMAGE_MAX_TOKENS)] + (
+                ## CPU only by default: any VRAM it took pushed Coco's model out of the 8 GB and halved her speed
+                ## for as long as it ran (speed_bench: 128 s vs 65 s). COCO_VISION_GPU=1 lets it use the GPU.
+                [] if os.environ.get("COCO_VISION_GPU") == "1" else ["-ngl", "0", "--no-mmproj-offload"])
 
     def _healthy(self) -> bool:
         ## Only our own process counts: a server from another Coco on the same port must not
@@ -418,11 +427,9 @@ class VisionWorker:
         except requests.RequestException:
             return False
 
-    async def _ensure_running(self):
-        import asyncio
+    def spawn(self):
+        """Start the vision llama-server without waiting for it (preload). A look waits until it's ready."""
         import subprocess
-        if self.proc and self.proc.poll() is None:
-            return
         import socket
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -439,13 +446,22 @@ class VisionWorker:
         if log:
             log.close()   ## The child has its own handle
         self.job = _tie_to_this_process(int(self.proc._handle))
-        deadline = time.monotonic() + VISION_START_TIMEOUT_S
+        self.started = time.monotonic()
+
+    async def _ensure_running(self):
+        import asyncio
+        if not (self.proc and self.proc.poll() is None):
+            self.spawn()
+        elif self.ready:
+            return
+        deadline = self.started + VISION_START_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 self.proc = None
                 raise ToolError("The vision model failed to start (see logs/llama-vision.out). "
                                 "read_screen_text still works.")
             if await asyncio.to_thread(self._healthy):
+                self.ready = True
                 return
             await asyncio.sleep(1)
         self.stop()
@@ -459,6 +475,7 @@ class VisionWorker:
             except Exception:
                 self.proc.kill()
         self.proc = None
+        self.ready = False
 
     async def _stop_when_idle(self):
         import asyncio
@@ -795,10 +812,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--llama-server", help="llama-server.exe used for the vision model")
     parser.add_argument("--log-dir", help="folder for the vision llama-server's own output")
+    parser.add_argument("--preload", action="store_true",
+                        help="start the vision model now, so the first look doesn't wait 9-15 s for it")
     args = parser.parse_args()
     _dpi_aware()
     worker = VisionWorker(args.llama_server, args.log_dir)
     atexit.register(worker.stop)
+    if args.preload:
+        try:
+            worker.spawn()
+        except ToolError:
+            pass   ## Not downloaded: the first look says so
     build_server(Desktop(), worker).run("stdio")
 
 

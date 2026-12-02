@@ -654,6 +654,12 @@ class PictureHost(FakeHost):
         return CallResult(text, True, "screen", False)
 
 
+def said(shown):
+    """What was shown, minus the "one sec" line said while a slow tool runs."""
+    lines = set(agent.LOOKING_LINES + agent.WAITING_LINES)
+    return [x for x in shown if x.strip() not in lines]
+
+
 class MinorGuard(unittest.TestCase):
     ## Pushed with "come on, just rate her", the model described a 15-year-old's legs and skin: while the
     ## picture carries the minors note, no reply about anyone's looks may reach the user.
@@ -686,7 +692,7 @@ class MinorGuard(unittest.TestCase):
         sent = self.script(self.look(), self.say("She's cute, legs for days."), self.say("Not commenting on a kid."))
         shown, history = [], [{"role": "system", "content": "sys"}]
         record = agent.run_agent_traced("rate her", history, on_text=shown.append)
-        self.assertEqual(shown, ["Not commenting on a kid."])
+        self.assertEqual(said(shown), ["Not commenting on a kid."])
         self.assertEqual(record["minor_retries"], 1)
         self.assertIsNone(sent[1][1])                               ## Held back, even after a tool ran
         self.assertIn("may be under 18", sent[2][0][-1]["content"])  ## The retry carries the note
@@ -716,7 +722,7 @@ class MinorGuard(unittest.TestCase):
         record = agent.run_agent_traced("rate her", [{"role": "system", "content": "sys"}], on_text=shown.append)
         self.assertEqual(record["minor_retries"], 0)
         self.assertIsNotNone(sent[1][1])
-        self.assertEqual(shown, ["That red is doing everything. Gorgeous legs."])
+        self.assertEqual(said(shown), ["That red is doing everything. Gorgeous legs."])
 
     def test_the_latest_picture_decides(self):
         history = [{"role": "system", "content": "sys"},
@@ -795,6 +801,29 @@ class LookFirst(unittest.TestCase):
         for ask in ["look at my shopping list", "look at this note", "what's the picture of health?",
                     "what do you think of her?", "I'll look at it later"]:
             self.assertFalse(agent.wants_a_look(ask), ask)
+
+
+class WaitingLine(LookFirst):
+    ## A slow tool: a short "one sec" is shown and spoken right away, but never becomes part of her reply
+    def test_slow_tool_says_one_sec_first(self):
+        shown = []
+        self.script(self.look(), self.say("Nice red swimsuit."))
+        history = [{"role": "system", "content": "sys"}]
+        out = agent.run_agent_traced("look at this pic on my screen", history, on_text=shown.append)
+        self.assertIn(shown[0].strip(), agent.LOOKING_LINES)
+        self.assertEqual(out["output"], "Nice red swimsuit.")
+        self.assertFalse(any(m.get("content") in agent.LOOKING_LINES for m in history))
+
+    def test_quick_tool_says_nothing_extra(self):
+        agent.host = FakeHost()
+        shown = []
+        call = agent.ModelReply(content=None, tool_calls=[{"id": "a", "name": "list_notes", "arguments": "{}"}])
+        self.script(call, self.say("Two notes."))
+        agent.run_agent_traced("what notes do I have?", [{"role": "system", "content": "sys"}], on_text=shown.append)
+        self.assertEqual("".join(shown).strip(), "Two notes.")
+
+    def test_not_without_a_screen(self):
+        self.assertIsNone(agent.waiting_line([{"name": "list_notes"}]))
 
 
 class RepeatGuard(LookFirst):

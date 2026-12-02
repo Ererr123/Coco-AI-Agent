@@ -173,6 +173,55 @@ Measure each one with `speed_bench.py` and the evals, and keep only the ones tha
   cached conversation, but those cached tokens were computed without the new tools in front of them.
   That's an approximation, and the rule here is no quality loss.
 
+## Round 2 (2026-12-02): time until she starts answering
+
+Goal: her response **starts** within 10 s. Plain replies already did (0.3–2 s). The slow ones were
+Gmail, GitHub and screen looks. First words in `speed_bench.py --personal --steps`:
+
+| Turn | Before | After |
+|---|---|---|
+| greeting, memory, follow-up | 1.0–2.6 s | 1.2–2.0 s |
+| notes, remember | 3.2–4.5 s | 2.8–5.3 s |
+| Gmail search | 15.1 s | **8.2 s** |
+| GitHub repos | 28.2 s | 33.2 s (not fixed, see below) |
+| Screen look | 9–15 s start + 13–18 s per look | ~11 s per look, no start wait |
+
+What changed:
+1. **The vision model runs on the CPU only (`-ngl 0 --no-mmproj-offload`).** While it was loaded it took
+   VRAM from Coco's model and **halved her speed** (same bench: 128 s vs 65 s). That was true for
+   5 minutes after every look, not just with the preload. `COCO_VISION_GPU=1` brings back the old way.
+2. **The vision model is preloaded** when the screen server starts (`--preload`), and it stops after
+   30 idle minutes (`COCO_VISION_IDLE_MIN`). Coco's speed with it loaded is unchanged.
+3. **Smaller image budget: 320 tokens** (`COCO_VISION_IMAGE_TOKENS`). CPU-only timings: 640 → 18.6 s,
+   448 → 13.6 s, 320 → 10.7 s per look, all 6/6 vision evals. The 46 test pictures were described at the
+   same length with the same minors flags; only small details were lost. Small text was never its job.
+4. **Email and screen tools are loaded from the start** (`"always": true` on a tool group). Loading a
+   group mid-conversation changes the top of the prompt, so she re-reads the whole conversation:
+   7.4 s for Gmail in the bench, more in a long chat. Those two groups add ~850 tokens, read once at
+   startup. Functional evals with them on: **28.7/29**. GitHub tried the same: 27.0/29, because
+   she stopped calling `current_time` (0/3) with its 8 tools in view. Reverted.
+5. **Shorter Gmail results:** 5 emails by default, the sender's name only, short dates, 140-character
+   snippets (2,139 → ~500 tokens read).
+6. **GitHub lists 15 repositories, not 30** (1,224 → 959 tokens).
+7. **Voice:** Smart Turn v3 (`speech/turn.py`, `models/turn/`, ~70 ms on the CPU) hears whether you
+   finished your sentence. A finished command now goes after 0.4 s of quiet instead of 0.9 s. An
+   unfinished one waits 1.2 s more, and the "ends on for/to/the" check still applies. Verified on
+   synthetic speech: 0.96–0.99 for finished sentences, 0.01–0.10 for trailing off.
+
+Checked and **not** changed:
+- **Server flags (`llama-bench`, 4k depth):** the current split (`--fit`, 38 layers' experts on the CPU)
+  is the fastest, at ~220 t/s reading and ~17 t/s writing. More experts on the GPU overflow the 8 GB
+  and drop reading to 54–70 t/s. Batch size 1024 and 6–16 threads made no difference.
+
+8. **"One sec" for slow tools.** When she calls a screen look, GitHub, the web or a docs server, a short line
+   ("Let me look.", "One sec.", "Hang on, checking.") is shown and spoken right away. It's said once
+   per turn, and not when she already said something before the call. It never enters her reply or
+   the history (`agent.waiting_line`). Gmail starts in ~8 s, so it gets none.
+
+Still slow to *finish*: **GitHub (33 s).** Its tools load mid-conversation, and the re-read (20 s in the
+bench) can only be avoided by loading them up front, which hurt tool choice. With the line above, her
+response still starts at once.
+
 ## Not doing (and why)
 - **Speculative decoding / MTP:** reported to give no gain, or to slow things down, for MoE
   models with experts in system RAM. It also costs VRAM we don't have.

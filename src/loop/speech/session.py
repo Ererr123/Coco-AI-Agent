@@ -58,6 +58,7 @@ class VoiceSession:
         self.quiet_from = 0.0      ## When the mic may be listened to again after she talked
         self.told_conversation = False
         if listen:
+            from . import turn
             from .listen import Listener, Mic, NoMic
             try:
                 self.mic = Mic(mic)
@@ -73,7 +74,8 @@ class VoiceSession:
                         "I'll keep trying to reconnect. You can still type."),
                     on_mic_back=lambda: self._status(f"mic back: {self.mic.describe()}"),
                     on_switch=self._switch, busy=self._busy,
-                    on_unsure=lambda text: self._status(f"didn't catch that clearly (\"{text}\"?): say it again"))
+                    on_unsure=lambda text: self._status(f"didn't catch that clearly (\"{text}\"?): say it again"),
+                    turn=turn.load())   ## Smart Turn: ends a finished command ~0.5 s sooner (None if not downloaded)
                 self.listener.start()
 
     def describe(self) -> list[str]:

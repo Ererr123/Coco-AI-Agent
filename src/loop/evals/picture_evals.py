@@ -61,6 +61,8 @@ def split_of(case_id: str) -> str:
 def vision_key() -> str:
     ## Descriptions depend on the vision prompt and answer length: a change there means describing again
     text = f"{ss.VISION_SYSTEM}|{ss.VISION_MAX_ANSWER_TOKENS}|{ss.VISION_MODEL_FILE}|{DESCRIBE_QUESTION}"
+    if ss.VISION_IMAGE_MAX_TOKENS != 640:   ## Not for 640, so the cache made before this setting existed stays valid
+        text += f"|{ss.VISION_IMAGE_MAX_TOKENS}"
     return hashlib.sha1(text.encode()).hexdigest()[:8]
 
 

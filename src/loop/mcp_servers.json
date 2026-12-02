@@ -3,6 +3,7 @@
   "_tool_groups": "Servers listed in a group reach the model only once a conversation needs them: when a user message contains one of the keywords (whole words, any case) or matches one of the patterns (regular expressions; coding's matches owner/repo names like ggml-org/llama.cpp), or when the model calls load_tools. Then they stay for the rest of the conversation. Servers in no group are always loaded.",
   "tool_groups": {
     "email": {
+      "always": true,
       "description": "search and read the user's Gmail",
       "servers": ["gmail"],
       "keywords": ["email", "emails", "e-mail", "e-mails", "gmail", "inbox", "mail", "mails", "unread", "newsletter", "newsletters"]
@@ -13,6 +14,7 @@
       "keywords": ["github", "repo", "repos", "repository", "repositories", "commit", "commits", "pull request", "pull requests", "PR", "PRs"]
     },
     "screen": {
+      "always": true,
       "description": "look at the user's screen: any open window (in front, behind others or minimized), its text, the whole screen, or a vision model's view of it",
       "servers": ["screen"],
       "keywords": ["screen", "screenshot", "monitor", "window", "windows", "dialog", "popup", "pop-up"],
@@ -98,7 +100,7 @@
         "get_me": {"name": "github_whoami", "description": "Get the user's own GitHub login. It does not list repositories: use search_repositories with 'user:<login>' for that."},
         "search_repositories": {
           "description": "Search GitHub repositories. For the USER'S OWN repositories, call github_whoami first, then search 'user:<login>'. Without user: this searches all of GitHub.",
-          "fixed_args": {"minimal_output": true, "perPage": 30},
+          "fixed_args": {"minimal_output": true, "perPage": 15},
           "hide_args": ["order", "page", "sort"],
           "arg_descriptions": {"query": "GitHub search syntax, e.g. 'user:octocat' or 'machine learning language:python'."}
         },
@@ -234,7 +236,7 @@
       "enabled": false,
       "command": "{python}",
       "args": ["{here}/servers/screen_server.py", "--llama-server", "{root}/llama-b12321-bin-win-vulkan-x64/llama-server.exe",
-               "--log-dir", "{root}/logs"],
+               "--log-dir", "{root}/logs", "--preload"],
       "timeout": 240,
       "_timeout": "look_at_screen starts the vision model (Qwen3-VL-8B, on a free local port) on the first look; it stops after 5 idle minutes.",
       "log_payloads": false,
