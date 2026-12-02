@@ -12,7 +12,10 @@ setlocal EnableExtensions
 title Coco
 
 rem ---- Settings. PORT must match BASE_URL in src\loop\agent.py ----
-set "MODEL=unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF:Q4_K_M"
+rem Heretic: the same Qwen3-30B-A3B with its refusals removed (abliterated), same tool use and honesty
+rem in the evals (docs\phase-8-personality-training.md). To go back to the original:
+rem set "MODEL=unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF:Q4_K_M"
+set "MODEL=mradermacher/Qwen3-30B-A3B-Instruct-2507-Heretic-GGUF:Q4_K_M"
 rem Not 8080: other software grabs it at boot (here, the PEMHTTPD Apache service from EDB Postgres),
 rem and llama-server then can't start.
 set "PORT=8642"
@@ -30,6 +33,10 @@ set "LLAMA_ARGS=-hf %MODEL% --jinja -c %CONTEXT% --port %PORT% -np 1 -fa off --l
 rem Run from the repo root, so notes\, memory.md and logs\ are the ones here
 cd /d "%~dp0"
 set "PYTHONUTF8=1"
+rem Phase 9: a few example replies in her voice before each answer (src\loop\coco_examples.md).
+rem "all" = Claude's drafts too; "ok" = only the ones marked status: ok. Switch to ok once you've reviewed them.
+rem Edits to the file are picked up on her next reply, no restart needed.
+if not defined COCO_EXAMPLES set "COCO_EXAMPLES=all"
 
 rem ---- 1. Requirements ----
 where python >nul 2>nul || (echo Python was not found on PATH. Install Python 3.11+ and try again. & goto :fail)

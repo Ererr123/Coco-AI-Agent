@@ -26,6 +26,7 @@ credentials*.json
 src/loop/eval_results/
 src/loop/speed_results/
 src/loop/voice_results/
+src/loop/vision_results/
 __pycache__/
 *.pyc
 .venv/
@@ -40,3 +41,6 @@ node_modules/
 
 # Downloaded models (speech etc.): large, re-downloadable
 models/
+
+# Picture set for persona evals (some are nudes; re-downloadable with picture_set.py download)
+src/loop/eval_data/
