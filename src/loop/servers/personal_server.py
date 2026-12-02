@@ -4,7 +4,7 @@ Coco's personal MCP server: typed operations on the long-term memory file.
 Unlike the generic filesystem server, this one never takes a file path from the model.
 The memory file is fixed when the server starts (by mcp_host.py, from mcp_servers.json):
 
-    python personal_server.py --memory-file path/to/memory.md
+    python servers/personal_server.py --memory-file path/to/memory.md
 
 Tools:
     list_memories  list saved memories with their categories
@@ -25,8 +25,9 @@ from typing import Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-## The script's own folder is on sys.path when run directly, so this finds memory_store.py
-import memory_store
+## memory_store.py is in src/loop, one folder up
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import memory_store  # noqa: E402
 
 
 def build_server(memory_file: Path) -> MCPServer:

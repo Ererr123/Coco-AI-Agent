@@ -1,6 +1,6 @@
 openai>=3.49
 mcp==2.3.0
-# Gmail server (gmail_server.py)
+# Gmail server (servers/gmail_server.py); requests is also used by the Stack Overflow and screen servers
 google-auth==2.62.1
 google-auth-oauthlib==1.5.0
 requests>=2.32

@@ -2,8 +2,8 @@
 Evals for the vision worker (screen_server.py, look_at_screen): fixed test images drawn here with
 Pillow, so runs are repeatable and nothing from the real screen is used.
 
-    python vision_evals.py               # every case once
-    python vision_evals.py --repeat 3    # each case 3x
+    python evals/vision_evals.py               # every case once
+    python evals/vision_evals.py --repeat 3    # each case 3x
 
 Starts the vision model the same way look_at_screen does (its own llama-server on a free port) and stops it
 at the end. Coco's own server is not needed, but run with it up to measure the real case where both
@@ -18,14 +18,13 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from _paths import LOOP, ROOT
 import screen_server as ss
 
-ROOT = Path(__file__).resolve().parents[2]
-RESULTS_DIR = Path(__file__).parent / "vision_results"
+RESULTS_DIR = LOOP / "vision_results"
 
 
 def font(size, bold=False):

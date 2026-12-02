@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 LOOP = HERE.parent
-sys.path.insert(0, str(LOOP))
+sys.path[:0] = [str(LOOP), str(LOOP / "servers")]
 
 import gmail_server  # noqa: E402
 from gmail_server import extract_body, read_email, search_emails  # noqa: E402
@@ -120,7 +120,7 @@ class Credentials(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "servers.log"
             spec = {"command": sys.executable, "tools": {"search_emails": {}},
-                    "args": [str(LOOP / "gmail_server.py"), "--secrets-dir", str(Path(tmp) / "secrets")]}
+                    "args": [str(LOOP / "servers" / "gmail_server.py"), "--secrets-dir", str(Path(tmp) / "secrets")]}
             host = MCPHost({"gmail": spec}, errlog_path=log, startup_timeout=30)
             try:
                 problems = host.start()

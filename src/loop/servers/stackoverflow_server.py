@@ -1,7 +1,7 @@
 """
 Coco's own read-only Stack Overflow MCP server, on the public Stack Exchange API.
 
-    python stackoverflow_server.py
+    python servers/stackoverflow_server.py
 
 Free and keyless: about 300 requests a day per IP address. A free app key from
 https://stackapps.com/apps/oauth/register raises that to 10,000. Set it in the user environment

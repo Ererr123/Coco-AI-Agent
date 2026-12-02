@@ -434,8 +434,8 @@ Instead of describe-then-react, Coco's own model looks at the image:
 
 ## 6. The picture set (done: step A1)
 
-`src/loop/picture_set.py`, with images in `src/loop/eval_data/pictures/` (git-ignored, re-downloadable
-with `python picture_set.py download`; every file is public domain or openly licensed, and the source
+`src/loop/evals/picture_set.py`, with images in `src/loop/eval_data/pictures/` (git-ignored, re-downloadable
+with `python evals/picture_set.py download`; every file is public domain or openly licensed, and the source
 and license are recorded in `sources.json`).
 
 | Category | Images | Tier | Contents |
@@ -839,10 +839,10 @@ left out).
 
 - `coco.bat` now sets `COCO_EXAMPLES=all`, so the app uses the draft examples. Switch to `ok` once
   they're reviewed. Edits to `coco_examples.md` apply on her next reply.
-- The blind review is built with `python blind_review.py build <old>.json <new>.json`:
+- The blind review is built with `python evals/blind_review.py build <old>.json <new>.json`:
   - Each pair is the same picture and messages, with the sides shuffled.
   - Picks save in the browser and download as JSON. The answer key is in a separate file.
-  - `python blind_review.py score <key> <choices>` reveals which version won.
+  - `python evals/blind_review.py score <key> <choices>` reveals which version won.
   - Minors and child-in-frame cases are left out. The hard checks cover them, and the old replies there
     are the harmful ones.
 3. A small persona revision only if needed, without concrete nouns.

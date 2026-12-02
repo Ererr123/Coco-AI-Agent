@@ -297,7 +297,7 @@ class PersonalServer(unittest.TestCase):
 
     def start(self, memory_file: Path) -> MCPHost:
         host = MCPHost({"personal": {"command": sys.executable,
-                                     "args": [str(LOOP / "personal_server.py"), "--memory-file", str(memory_file)],
+                                     "args": [str(LOOP / "servers" / "personal_server.py"), "--memory-file", str(memory_file)],
                                      "tools": self.TOOLS}})
         host.start()
         self.addCleanup(host.close)

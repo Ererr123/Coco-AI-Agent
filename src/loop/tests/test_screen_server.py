@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+LOOP = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(LOOP), str(LOOP / "servers")]
 import screen_server as ss  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 

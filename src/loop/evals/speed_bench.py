@@ -5,8 +5,8 @@ Like a real chat session it runs the startup check first, then a fixed list of t
 conversation, so you can see whether llama-server reuses its prompt cache between steps and turns.
 Notes and memory live in a throwaway sandbox (your real persona.md is used, so prompt size is real).
 
-    python speed_bench.py               # sandbox turns only (notes, memory, chit-chat)
-    python speed_bench.py --personal    # also a Gmail search and a GitHub repo list (needs
+    python evals/speed_bench.py               # sandbox turns only (notes, memory, chit-chat)
+    python evals/speed_bench.py --personal    # also a Gmail search and a GitHub repo list (needs
                                         # mcp_servers.local.json). Their replies are never printed or saved.
 
 Results go to speed_results/<timestamp>.json and are compared with the previous run of the same model.
@@ -20,10 +20,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import _paths  # noqa: F401  (puts src/loop on sys.path)
 import agent
 import memory_store
 
-RESULTS_DIR = Path(__file__).parent / "speed_results"
+RESULTS_DIR = _paths.LOOP / "speed_results"
 
 NOTES = {
     "shopping.txt": "Shopping list:\n- oat milk\n- coffee beans\n- bananas\n- dish soap\n",

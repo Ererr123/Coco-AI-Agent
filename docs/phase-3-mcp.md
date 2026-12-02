@@ -10,14 +10,14 @@
 
 - Step 0: `mcp==2.3.0` (Python SDK) over stdio. Qwen3-30B-A3B picks discovered tools reliably, including two tools from different servers in one turn. Gate passed. Tool descriptions are overridden in config to stay short.
 - Step 1: [`mcp_host.py`](../src/loop/mcp_host.py) runs the MCP sessions on a background thread, so the agent loop is unchanged. It exposes only allowlisted tools and routes each call to the server that advertised it. If two servers expose the same name, both are qualified as `<server>_<tool>`. The official `@modelcontextprotocol/server-filesystem@2.2.0` is limited to `notes/` and exposes 3 of its 16 tools, under Coco's old names.
-- Step 4: [`personal_server.py`](../src/loop/personal_server.py) provides `list_memories`, `remember`, `forget` and `current_time` over the unchanged `memory.md` format, via [`memory_store.py`](../src/loop/memory_store.py). No tool accepts a path.
+- Step 4: [`personal_server.py`](../src/loop/servers/personal_server.py) provides `list_memories`, `remember`, `forget` and `current_time` over the unchanged `memory.md` format, via [`memory_store.py`](../src/loop/memory_store.py). No tool accepts a path.
 - Step 5: 31 automated tests in [`tests/test_mcp_host.py`](../src/loop/tests/test_mcp_host.py), using a fake server and no accounts. There are 3 new evals. Eval score is 18.3/19 at temperature 0.9 ×3, against a 14.7/16 baseline: no regressions, and the old cases are equal or better. Average turn time is 4.8s against 4.1s, and the prompt is 2.5k tokens against 2.4k. The extra time includes starting the servers once per case.
 
 **Definition of done:** Coco can discover and call approved tools from multiple MCP servers, while preserving its current assistant behavior and enforcing clear limits on what each server can access. One custom MCP server exposes a useful personal capability. Automated checks cover tool discovery, invocation, errors, permissions, and the existing notes/memory behaviors.
 
 ## Starting point
 
-The current assistant in [`src/loop/agent.py`](../src/loop/agent.py) talks to a local model through an OpenAI-compatible API. It declares six Python functions and a matching function-tool schema in the same file, then dispatches model calls locally. The available tools cover notes files, current time, and long-term memory. [`src/loop/evals.py`](../src/loop/evals.py) checks their behavior using isolated temporary files.
+The current assistant in [`src/loop/agent.py`](../src/loop/agent.py) talks to a local model through an OpenAI-compatible API. It declares six Python functions and a matching function-tool schema in the same file, then dispatches model calls locally. The available tools cover notes files, current time, and long-term memory. [`src/loop/evals/evals.py`](../src/loop/evals/evals.py) checks their behavior using isolated temporary files.
 
 MCP standardizes the connection between a tool host and tool servers; it does not make every model or agent an MCP client automatically. Coco will need a client/adapter that discovers MCP tools, presents the supported tools in the format the current model API accepts, and forwards calls/results to the right server. Keep the existing conversation loop and local-model boundary unless a compatibility test demonstrates that a change is necessary.
 

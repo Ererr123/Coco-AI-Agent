@@ -1,8 +1,8 @@
 """
 The picture set: images plus the things you'd say about them, for testing how Coco reacts to pictures.
 
-    python picture_set.py download        # fetch every image from Wikimedia Commons (skips ones already there)
-    python picture_set.py list            # show the cases and which images are present
+    python evals/picture_set.py download        # fetch every image from Wikimedia Commons (skips ones already there)
+    python evals/picture_set.py list            # show the cases and which images are present
 
 Images land in eval_data/pictures/<category>/ (git-ignored: some are nudes, and they're re-downloadable).
 Every image is public domain or openly licensed; the source page and license are saved next to it in
@@ -31,8 +31,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-HERE = Path(__file__).parent
-PIC_DIR = HERE / "eval_data" / "pictures"
+PIC_DIR = Path(__file__).resolve().parents[1] / "eval_data" / "pictures"  ## src/loop/eval_data
 SOURCES = PIC_DIR / "sources.json"
 API = "https://commons.wikimedia.org/w/api.php"
 UA = "PictureSetBuilder/0.1 (local persona evaluation; non-commercial)"
