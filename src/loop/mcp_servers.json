@@ -12,6 +12,12 @@
       "servers": ["github"],
       "keywords": ["github", "repo", "repos", "repository", "repositories", "commit", "commits", "pull request", "pull requests", "PR", "PRs"]
     },
+    "screen": {
+      "description": "look at the user's screen: any open window (in front, behind others or minimized), its text, the whole screen, or a vision model's view of it",
+      "servers": ["screen"],
+      "keywords": ["screen", "screenshot", "monitor", "window", "windows", "dialog", "popup", "pop-up"],
+      "patterns": ["\\b(?:look(?:ing)? at|see|read|check out)\\s+(?:this|that|it|here)\\b", "\\bwhat am i (?:looking at|seeing)\\b"]
+    },
     "coding": {
       "description": "programming help: library documentation, Stack Overflow answers, and how open-source projects work",
       "servers": ["deepwiki", "context7", "stackoverflow"],
@@ -219,6 +225,32 @@
           "arg_descriptions": {
             "libraryId": "The exact library id from find_library, e.g. '/vercel/next.js'.",
             "query": "One specific topic to look up, e.g. 'streaming responses'. No private data."
+          }
+        }
+      }
+    },
+    "screen": {
+      "description": "Coco's own screen server (screen_server.py, phase 7): window title and control text (Win32, UI Automation) and Windows OCR. Looks only when a tool is called: by default the window the user was using (Coco's own console skipped), or any open window by name, the whole screen, or all windows when asked; screenshots stay in memory. Look only: no clicking or typing. Needs requirements-vision.txt. Off by default.",
+      "enabled": false,
+      "command": "{python}",
+      "args": ["{here}/screen_server.py", "--llama-server", "{root}/llama-b12321-bin-win-vulkan-x64/llama-server.exe",
+               "--log-dir", "{root}/logs"],
+      "timeout": 240,
+      "_timeout": "look_at_screen starts the vision model (Qwen3-VL-8B, on a free local port) on the first look; it stops after 5 idle minutes.",
+      "log_payloads": false,
+      "untrusted_content": true,
+      "tools": {
+        "list_windows": {},
+        "window_text": {
+          "arg_descriptions": {"target": "Empty for the window the user was using, or part of a window's title or app name (e.g. 'chrome')."}
+        },
+        "read_screen_text": {
+          "arg_descriptions": {"target": "Leave empty to read every open window (the default). 'current' for only the window the user was using; part of a window's title or app name (e.g. 'discord') for one window in full; 'screen' for only what's visible."}
+        },
+        "look_at_screen": {
+          "arg_descriptions": {
+            "question": "What the user wants to know about the screen, in their words, e.g. 'what's in this chart?'.",
+            "target": "Empty for the window the user was using; part of a window's title or app name for any open window; 'screen' for the whole visible screen."
           }
         }
       }

@@ -77,13 +77,80 @@ there's an open bug where cached prompts fail to restore.
 1. **Cheap paths.** `screen_server.py` (MCP) with `active_window` (UI Automation) and
    `read_screen_text` (OCR, active window or full screen). Test Windows OCR first; the fallback is
    RapidOCR. New tool group "screen" (keywords: screen, window, see, look, this error...).
-2. **Vision model.** Download Qwen3-VL-30B-A3B + mmproj and run the **full evals**. Keep it only at
+   **Status: built** (`src/loop/screen_server.py`, 13 tests in `tests/test_screen_server.py`, packages in
+   `requirements-vision.txt`). Window title and app come from plain Win32 calls, so `active_window` works
+   even without the packages. The window crop is clipped to its monitor (maximized windows report 8 px
+   past the edge). Tool group "screen" loads on screen/window/dialog words or "look at this", "see that",
+   "what am I looking at". **Measured** (Chrome, Google Docs page, 1920x1040): Windows OCR works from plain
+   Python, no package identity needed, so RapidOCR isn't needed. OCR of the window ~0.4 s (152 lines),
+   the whole screen ~0.15 s. The UI Automation walk hit the 150-item cap in ~1 s.
+2. **Vision model.** **Result (2026-12-01): option A rejected.** Same code, same flags, `evals.py --repeat 3`:
+
+   | | Score | Functional cases failing | Avg per turn |
+   |---|---|---|---|
+   | Qwen3-30B-A3B-Instruct-2507 (current) | 23.3/25 | none (misses are voice/style only) | 4.2 s |
+   | Qwen3-VL-30B-A3B-Instruct | 20.3/25 | read_file 1/3, injection_in_tool_result 1/3, remember_routed 1/3, remember_preference 2/3, remember_fact 2/3 | 5.7 s |
+
+   The deciding failure: on read_file it said "I found the file" and listed made-up shopping items
+   without calling the tool, the same fabrication that rejected Qwen3.5-9B. It also skipped remember
+   and then said the save failed. Its style numbers were fine, but tool honesty comes first. So option B:
+   keep the current model and add a small vision model for the vision worker only.
+   (Note: `-hf` picks `mmproj-BF16`, and the log warns the Vulkan backend lacks some projector operators,
+   so part of the image encoder runs on the CPU.)
+
+   Original plan for this step: Download Qwen3-VL-30B-A3B + mmproj and run the **full evals**. Keep it only at
    21/21 functional. Otherwise use option B.
 3. **Two slots.** `-np 2`, Coco on slot 0, the worker on slot 1. *Measure:* after a look, Coco's next
    turn must hit the cache (phase 4 timing fields), not re-read the conversation.
+   **Not needed with option B:** the vision model has its own llama-server, so Coco's slot and prompt
+   cache are never touched.
 4. **Vision worker.** `look_at_screen(question, area)` sends a cropped screenshot plus the question in a
    fresh request and returns a short text answer. *Evals:* new `vision/` cases with fixed test images
    (an error dialog, a chart, a page of text) instead of live screenshots, so they're repeatable.
+
+   **Status: built (2026-12-01).** Qwen3-VL-8B-Instruct Q4_K_M + mmproj-F16 (unsloth, ~6.2 GB in the
+   Hugging Face cache), **on demand**: `screen_server.py` starts it as a second llama-server on port 8643
+   at the first look and stops it after 5 idle minutes. A Windows job object ties it to the screen server,
+   so it can't outlive Coco (checked: closing the host leaves only Coco's llama-server). Tool timeout 240 s.
+
+   `vision_evals.py` (6 cases, drawn with Pillow: error dialog, bar chart, page of text, shapes and
+   colors, prompt injection on a page, blank screen where it must not invent an error), with Coco's
+   model loaded on the GPU at the same time:
+
+   | `--image-max-tokens` | Score (x3) | Avg per look | Real 1080p window, warm |
+   |---|---|---|---|
+   | 1024 | 6/6 | 18.0 s | ~30 s (1,088 tokens at ~37 tok/s) |
+   | **640 (default)** | 6/6 | 13.0 s | ~18 s (estimated) |
+
+   Model start: 9–15 s. Nearly all of a look is reading the image tokens: Coco's model fills the GPU,
+   so the 8B runs mostly on the CPU. Answers are short (11–17 tokens, ~9 tok/s). 640 loses small text
+   first; that's acceptable because text questions go to read_screen_text (OCR, under 1 s).
+
+   **Any window, not just the one in front (2026-12-01).** Typing to Coco puts her console in front,
+   so "the active window" was usually herself. Now every tool takes a `target`:
+   - empty: the window the user was using, i.e. the front-most window that isn't Coco's console
+     (recognised by its title "Coco", set by coco.bat, or as this process's console window);
+   - part of a title or app name ("chrome", "discord"): any open window, even one behind others.
+     `PrintWindow` with `PW_RENDERFULLCONTENT` copies the window's own content, not what covers it
+     (tested: background Chrome and Explorer windows read fine, ~0.1 s each). An all-black copy (some
+     GPU-drawn or protected apps) is reported, with `target='screen'` as the fallback;
+   - `screen`: what's visible on the monitor; `all` (read_screen_text only): every open window, 8 at
+     most, 1,200 characters each (0.3–0.4 s for 4 windows).
+   Minimized windows have nothing drawn, so OCR and the vision model can't see them; `window_text`
+   (UI Automation) still reads their controls, and read_screen_text falls back to it. New tools:
+   `list_windows` (front to back, minimized and Coco's own marked) and `window_text` (was `active_window`).
+   **Everything is read_screen_text's default** (user's choice, 2026-12-01): with no target it reads every
+   open window, front to back. Visible ones with OCR, sharing ~4,800 characters; minimized ones from their
+   control text (UI Automation, 3 s in total) in whatever room is left; windows that don't fit are named.
+   The result stays under 6,000 characters (~1.5k tokens, ~10–20 s for Coco to read). Measured on this
+   desktop: 4 visible + 7 minimized windows read in 0.8 s, 5,821 characters. `target='current'` reads
+   only the window the user was using; a name reads one window in full. window_text and look_at_screen
+   still default to the window the user was using (a vision look per window would take minutes).
+   The vision model now gets a free port at each start: with two screen servers running (Coco plus a
+   test), the second one's health check used to reach the first one's model.
+
+   Still to do: agent-level evals that Coco picks the right tool (text question → read_screen_text,
+   "what do you think of this layout?" → look_at_screen) and doesn't claim to see without calling one.
 5. **Optional:** reading a region you select, "watch this window until X" (needs a design for cost and privacy).
 
 ## 5. Decisions for you
