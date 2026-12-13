@@ -243,7 +243,7 @@
       "enabled": false,
       "command": "{python}",
       "args": ["{here}/servers/screen_server.py", "--llama-server", "{root}/llama-b12321-bin-win-vulkan-x64/llama-server.exe",
-               "--log-dir", "{root}/logs", "--preload"],
+               "--log-dir", "{root}/logs", "--preload", "--uploads", "{here}/uploads"],
       "timeout": 240,
       "_timeout": "look_at_screen starts the vision model (Qwen3-VL-8B, on a free local port) on the first look; it stops after 5 idle minutes.",
       "log_payloads": false,
@@ -260,6 +260,12 @@
           "arg_descriptions": {
             "question": "What the user wants to know about the screen, in their words, e.g. 'what's in this chart?'.",
             "target": "Empty for the window the user was using; part of a window's title or app name for any open window; 'screen' for the whole visible screen."
+          }
+        },
+        "look_at_image": {
+          "arg_descriptions": {
+            "file": "The picture's file name, exactly as given with the attachment, e.g. '3f9a0c1b2d-cat.png'.",
+            "question": "What the user wants to know about the picture, in their words."
           }
         }
       }

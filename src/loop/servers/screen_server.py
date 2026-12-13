@@ -23,6 +23,9 @@ Tools:
                            the first look and stopped after 5 idle minutes. It gets only the screenshot
                            and the question and returns a few sentences, so images never enter Coco's
                            conversation or her prompt cache.
+  look_at_image(file, question)
+                           the same vision worker on a picture attached in her window. Only files in the
+                           uploads folder (--uploads) open: a name, never a path.
 
     python servers/screen_server.py --llama-server path\\to\\llama-server.exe --log-dir path\\to\\logs
 
@@ -561,6 +564,49 @@ async def look_at_screen(desktop: Desktop, worker, question: str, target: str = 
     return _cap(f"Looked at {where}:\n{answer}")
 
 
+IMAGE_MAX_PX = 1600   ## Longest side sent to the vision model; it shrinks pictures further itself
+
+
+def _picture_png(uploads: str | None, file: str) -> bytes:
+    """A picture attached in her window, as PNG. Only a file directly in the uploads folder: a name, not a path."""
+    if not uploads:
+        raise ToolError("No uploads folder: pictures can only be attached in her window.")
+    name = (file or "").strip()
+    folder = os.path.realpath(uploads)
+    path = os.path.realpath(os.path.join(folder, name))
+    if not name or os.path.dirname(path) != folder or not os.path.isfile(path):
+        raise ToolError(f"No attached picture called {name!r}. Use the file name given with the attachment.")
+    try:
+        from PIL import Image
+    except ImportError:
+        raise ToolError(f"Can't open pictures: Pillow is not installed. {INSTALL_HINT}")
+    import io
+    try:
+        with Image.open(path) as im:
+            im.thumbnail((IMAGE_MAX_PX, IMAGE_MAX_PX))
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, "PNG")
+    except Exception as e:
+        raise ToolError(f"Couldn't open the picture: {e}")
+    return buf.getvalue()
+
+
+async def look_at_image(uploads: str | None, worker, file: str, question: str) -> str:
+    question = " ".join((question or "").split())
+    if not question:
+        raise ToolError("Say what to look for, e.g. 'what do you think of this?'.")
+    png = _picture_png(uploads, file)
+    try:
+        answer = await worker.ask(png, question[:500])
+    finally:
+        del png
+    if not answer:
+        raise ToolError("The vision model gave an empty answer.")
+    if MINOR.search(answer):
+        answer += "\n" + MINOR_NOTE
+    return _cap(f"Looked at the picture {os.path.basename(file)!r}:\n{answer}")
+
+
 def _is_password(control) -> bool:
     try:
         return bool(control.IsPassword)
@@ -781,7 +827,7 @@ async def _read_all(desktop: Desktop) -> str:
                 + "\n\n".join(sections))
 
 
-def build_server(desktop: Desktop | None = None, worker=None) -> MCPServer:
+def build_server(desktop: Desktop | None = None, worker=None, uploads: str | None = None) -> MCPServer:
     desktop = desktop or Desktop()
     worker = worker or VisionWorker(None, None)
     ## log_level WARNING: the SDK logs failed tool calls (with their text) at INFO
@@ -816,6 +862,12 @@ def build_server(desktop: Desktop | None = None, worker=None) -> MCPServer:
     async def _look_at_screen(question: str, target: str = "") -> str:
         return await look_at_screen(desktop, worker, question, target)
 
+    @server.tool(name="look_at_image", description=(
+        "Look with a vision model at a picture the user attached in the chat, and answer a question about it. "
+        "file: the name given with the attachment. Slower (~15-40 s)."))
+    async def _look_at_image(file: str, question: str) -> str:
+        return await look_at_image(uploads, worker, file, question)
+
     return server
 
 
@@ -829,6 +881,7 @@ def main():
     parser.add_argument("--log-dir", help="folder for the vision llama-server's own output")
     parser.add_argument("--preload", action="store_true",
                         help="start the vision model now, so the first look doesn't wait 9-15 s for it")
+    parser.add_argument("--uploads", help="folder of pictures attached in her window (look_at_image opens only these)")
     args = parser.parse_args()
     _dpi_aware()
     worker = VisionWorker(args.llama_server, args.log_dir)
@@ -838,7 +891,7 @@ def main():
             worker.spawn()
         except ToolError:
             pass   ## Not downloaded: the first look says so
-    build_server(Desktop(), worker).run("stdio")
+    build_server(Desktop(), worker, args.uploads).run("stdio")
 
 
 if __name__ == "__main__":

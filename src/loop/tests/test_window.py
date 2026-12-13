@@ -44,6 +44,29 @@ class CoreTest(unittest.TestCase):
         core.handle("voice", "hello again")
         self.assertIn({"type": "user", "text": "hello again", "mode": "voice"}, self.events)
 
+    def test_attached_files_go_with_the_message(self):
+        import attachments
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        got = []
+        def run(text, history, on_text=None, input_mode="text", attached=""):
+            got.append((text, attached))
+            return "ok"
+        self.events = []
+        core = window.Core(self.events.append, run_turn=run, tray=attachments.Tray(Path(tmp.name)))
+        import base64
+        chip = core.tray.add_data("list.md", base64.b64encode(b"- eggs").decode())
+        core.submit("what's on it?", [chip["id"]])
+        core.submit("", [chip["id"]])            ## Files alone
+        core.submit("thanks", [])
+        for _ in range(3):
+            core.handle(*core.inputs.get_nowait())
+        self.assertEqual(got[0][0], "what's on it?")
+        self.assertIn('--- File "list.md" ---\n- eggs', got[0][1])
+        self.assertEqual(got[1][0], window.NO_TEXT)
+        self.assertEqual(got[2], ("thanks", ""))
+        self.assertIn("what's on it? (+1 attached)", [e.get("detail") for e in self.events if e["type"] == "activity"])
+
     def test_a_failed_turn_is_undone_and_shown(self):
         def boom(text, history, on_text=None, input_mode="text"):
             history.append({"role": "user", "content": text})

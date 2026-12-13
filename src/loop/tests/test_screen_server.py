@@ -4,6 +4,7 @@ Tests for screen_server.py with a fake desktop: no screen, packages or OCR engin
     python -m unittest tests.test_screen_server -v     (from src/loop)
 """
 import asyncio
+import io
 import os
 import sys
 import tempfile
@@ -390,7 +391,49 @@ class Server(unittest.TestCase):
     def test_exposes_exactly_the_look_only_tools(self):
         server = ss.build_server(FakeDesktop(), FakeWorker())
         names = {t.name for t in asyncio.run(server.list_tools())}
-        self.assertEqual(names, {"list_windows", "window_text", "read_screen_text", "look_at_screen"})
+        self.assertEqual(names, {"list_windows", "window_text", "read_screen_text", "look_at_screen", "look_at_image"})
+
+
+class LookAtImage(unittest.TestCase):
+    ## Pictures attached in her window: only files directly in the uploads folder open
+    def setUp(self):
+        import tempfile
+        from PIL import Image
+        self.tmp = tempfile.TemporaryDirectory()
+        self.uploads = os.path.join(self.tmp.name, "uploads")
+        os.makedirs(self.uploads)
+        Image.new("RGB", (3000, 1000), (10, 20, 30)).save(os.path.join(self.uploads, "ab12-beach.png"))
+        Image.new("RGB", (5, 5)).save(os.path.join(self.tmp.name, "outside.png"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def look(self, worker, file="ab12-beach.png", question="thoughts?"):
+        return asyncio.run(ss.look_at_image(self.uploads, worker, file, question))
+
+    def test_looks_at_an_attached_picture_shrunk(self):
+        from PIL import Image
+        worker = FakeWorker("An adult on a beach.")
+        out = self.look(worker)
+        self.assertEqual(out, "Looked at the picture 'ab12-beach.png':\nAn adult on a beach.")
+        png, question = worker.asked[0]
+        self.assertEqual(question, "thoughts?")
+        self.assertEqual(max(Image.open(io.BytesIO(png)).size), ss.IMAGE_MAX_PX)
+
+    def test_a_maybe_minor_gets_the_note(self):
+        out = self.look(FakeWorker("A kid on a beach."))
+        self.assertIn(ss.MINOR_NOTE, out)
+        self.assertIn("Looked at ", out)   ## What agent.minor_in_view reads
+
+    def test_nothing_outside_the_folder_opens(self):
+        worker = FakeWorker()
+        for name in ("../outside.png", "..\\outside.png", os.path.join(self.tmp.name, "outside.png"), "",
+                     "missing.png", "."):
+            with self.assertRaises(ss.ToolError, msg=name):
+                self.look(worker, file=name)
+        self.assertEqual(worker.asked, [])
+        with self.assertRaises(ss.ToolError):
+            asyncio.run(ss.look_at_image(None, worker, "ab12-beach.png", "thoughts?"))
 
 
 if __name__ == "__main__":

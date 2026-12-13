@@ -182,32 +182,118 @@ function banner(text) {
 }
 
 // ---------- input bar ----------
-const input = $("input"), sendBtn = $("send");
+const input = $("input"), sendBtn = $("send"), attBox = $("attachments"), menu = $("addMenu"), chat = $("chat");
+const MAX_MB = 20;   // Bigger files are refused (Python checks too), with the reason on the chip
+let bar = [];        // Chips waiting to go: { id, name, kind, size, error, thumb } from Python, or { loading }
+const ext = name => (name.split(".").pop() || "").slice(0, 4).toUpperCase();
+const size = b => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+const sendable = () => bar.filter(a => a.id && !a.error);
+
 function refresh() {
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 200) + "px";
-  sendBtn.classList.toggle("ready", !!input.value.trim());
+  sendBtn.classList.toggle("ready", !!input.value.trim() || sendable().length > 0);
 }
+function chip(a, removable) {
+  const d = document.createElement("div");
+  d.className = "att" + (a.error ? " big" : "") + (a.loading ? " loading" : "");
+  const ic = a.kind === "screen" ? "&#128421;" : a.thumb && a.thumb.startsWith("data:image/") ? `<img src="${esc(a.thumb)}" alt="">` : esc(ext(a.name));
+  const note = a.loading ? "adding…" : a.error ? a.error : a.kind === "screen" ? "she looks when she answers" : size(a.size);
+  d.innerHTML = `<span class="ic">${ic}</span><span><div class="nm"></div><div class="sz"></div></span>`;
+  d.querySelector(".nm").textContent = a.name;
+  d.querySelector(".sz").textContent = note;
+  d.title = a.name;
+  if (removable) {
+    const x = document.createElement("button");
+    x.className = "x"; x.textContent = "✕"; x.title = "Remove";
+    x.onclick = () => { bar = bar.filter(b => b !== a); if (a.id) api().remove_attachment(a.id); draw(); };
+    d.append(x);
+  }
+  return d;
+}
+function draw() { attBox.replaceChildren(...bar.map(a => chip(a, true))); refresh(); }
+function add(chips) { bar.push(...chips); draw(); input.focus(); }
+
+// Pasted or dropped files: read here, sent to Python as base64 (it saves and checks them)
+function readB64(file) {
+  return new Promise((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).replace(/^data:[^,]*,/, ""));
+    r.onerror = () => fail(r.error);
+    r.readAsDataURL(file);
+  });
+}
+async function addFiles(list) {
+  for (const file of list) {
+    const name = file.name || "pasted.png";
+    if (file.size > MAX_MB * 1048576) { add([{ name, size: file.size, error: `over ${MAX_MB} MB: not sent` }]); continue; }
+    const holder = { name, size: file.size, loading: true };
+    add([holder]);
+    let result;
+    try { result = await api().add_data(name, await readB64(file)); }
+    catch (e) { result = { name, size: file.size, error: "couldn't read it" }; }
+    const i = bar.indexOf(holder);
+    if (i >= 0) bar[i] = result; else if (result.id) api().remove_attachment(result.id);   // Removed while loading
+    draw();
+  }
+}
+async function pick(kind) {
+  menu.classList.remove("open");
+  if (kind === "screen") {
+    if (!bar.some(a => a.kind === "screen")) add([await api().add_screen()]);
+    return;
+  }
+  add(await api().pick_files(kind));
+}
+menu.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(b.dataset.pick));
+
 async function send() {
-  const text = input.value.trim();
-  if (!text) return;
+  const text = input.value.trim(), files = sendable();
+  if (!text && !files.length) return;
+  if (bar.some(a => a.loading)) return;   // Wait for the file still being added
   // With a change waiting, a typed y/n answers it (typing counts; voice never does)
   const waiting = Object.keys(approvals).filter(id => !approvals[id].dataset.answered);
-  if (waiting.length && /^(y|yes|n|no)$/i.test(text)) {
+  if (!files.length && waiting.length && /^(y|yes|n|no)$/i.test(text)) {
     const id = waiting[waiting.length - 1];
     approvals[id].dataset.answered = "1";
     await api().answer(id, /^y/i.test(text));
   } else {
-    if (!/^clear[\s.!?]*$/i.test(text)) addMsg("you", esc(text));
-    await api().send(text);
+    if (files.length || !/^clear[\s.!?]*$/i.test(text)) {
+      const m = addMsg("you", esc(text));
+      if (!text) m.querySelector(".bubble").remove();
+      if (files.length) {
+        const list = document.createElement("div");
+        list.className = "files";
+        list.append(...files.map(a => chip(a, false)));
+        m.querySelector(".who").after(list);
+      }
+      scrollDown();
+    }
+    await api().send(text, files.map(a => a.id));
+    bar = []; draw();
   }
   input.value = ""; refresh();
 }
 input.addEventListener("input", refresh);
 input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+input.addEventListener("paste", e => {
+  const pasted = [...(e.clipboardData?.files || [])];
+  if (pasted.length) { e.preventDefault(); addFiles(pasted); }
+});
 sendBtn.onclick = send;
-$("plus").onclick = e => { e.stopPropagation(); $("addMenu").classList.toggle("open"); };
-document.addEventListener("click", e => { if (!$("addMenu").contains(e.target)) $("addMenu").classList.remove("open"); });
+$("plus").onclick = e => { e.stopPropagation(); menu.classList.toggle("open"); };
+document.addEventListener("click", e => { if (!menu.contains(e.target)) menu.classList.remove("open"); });
+// Drag files anywhere over the window. preventDefault on drop: otherwise the page would open the file itself.
+let depth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+document.addEventListener("dragenter", e => { if (!hasFiles(e)) return; e.preventDefault(); depth++; show("chat"); chat.classList.add("dragging"); });
+document.addEventListener("dragleave", e => { if (hasFiles(e) && --depth <= 0) { depth = 0; chat.classList.remove("dragging"); } });
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+  e.preventDefault();
+  depth = 0; chat.classList.remove("dragging");
+  if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+});
 
 // ---------- voice controls ----------
 function showVoice(v) {
@@ -279,6 +365,9 @@ function drawMemory(d) {
 window.addEventListener("pywebviewready", async () => {
   const info = await api().hello();
   showVoice(info.voice);
+  const projects = info.projects || [];
+  $("pickProject").disabled = !projects.length;
+  $("projectNote").textContent = projects.length ? `A file from ${projects.join(", ")}` : "No project set up yet (the workspace server)";
   (info.problems || []).forEach(banner);
 });
 refresh();

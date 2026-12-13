@@ -30,13 +30,13 @@
       <div class="messages" id="messages"></div>
       <div class="composer-wrap">
         <div class="menu" id="addMenu">
-          <button disabled><span class="mi">&#128206;</span><span>Upload files<small>Files, code, PDFs, etc.</small></span></button>
-          <button disabled><span class="mi">&#128444;</span><span>Photos<small>Uses her vision model to look</small></span></button>
-          <button disabled><span class="mi">&#128421;</span><span>Screenshot of my screen<small>Looks at screen</small></span></button>
-          <button disabled><span class="mi">&#128193;</span><span>From a project folder<small>A file from a current project she can work in</small></span></button>
-          <div class="soon">Attachments come in the next step. Until then, ask her to look at your screen.</div>
+          <button data-pick="files"><span class="mi">&#128206;</span><span>Upload files<small>Files, code, PDFs, etc.</small></span></button>
+          <button data-pick="photos"><span class="mi">&#128444;</span><span>Photos<small>Uses her vision model to look</small></span></button>
+          <button data-pick="screen"><span class="mi">&#128421;</span><span>Screenshot of my screen<small>Looks at screen</small></span></button>
+          <button data-pick="project" id="pickProject"><span class="mi">&#128193;</span><span>From a project folder<small id="projectNote">A file from a current project she can work in</small></span></button>
         </div>
         <div class="composer">
+          <div class="attachments" id="attachments"></div>
           <textarea id="input" rows="1" placeholder="Ask Coco"></textarea>
           <div class="controls">
             <button class="ctl plus" id="plus" title="Add files">+</button>
@@ -45,8 +45,9 @@
             <button class="send" id="send" title="Send (Enter)">&#10148;</button>
           </div>
         </div>
-        <div class="composer-hint">Enter sends · Shift+Enter new line · type "clear" to start over</div>
+        <div class="composer-hint">Enter sends · Shift+Enter new line · drop or paste files · type "clear" to start over</div>
       </div>
+      <div class="drop">Drop files for Coco</div>
     </div>
 
     <div class="panel" id="jobs"><div class="scroll" id="jobsBody"><div class="empty">Loading…</div></div></div>

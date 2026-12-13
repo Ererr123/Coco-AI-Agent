@@ -10,6 +10,10 @@ window.calls = [];
 window.pywebview = { api: new Proxy({}, { get: (_, name) => (...args) => {
   window.calls.push([name, ...args]);
   if (name === "hello") return Promise.resolve({ voice: { voice: true, can_listen: true, listening: false, muted: false }, problems: [] });
+  if (name === "pick_files") return Promise.resolve([{ id: "f1", name: "notes.py", kind: "text", size: 2048, error: "" }]);
+  if (name === "add_data") return Promise.resolve({ id: "d" + window.calls.length, name: args[0], kind: "image", size: 9, error: "",
+                                                     thumb: "data:image/jpeg;base64,AAAA" });
+  if (name === "add_screen") return Promise.resolve({ id: "s1", name: "Your screen", kind: "screen", size: 0, error: "" });
   if (name === "memory") return Promise.resolve({ sections: [{ name: "Facts", items: ["The user's name is Palmtree"] }] });
   return Promise.resolve(true);
 } }) };
@@ -71,8 +75,53 @@ class Page(unittest.TestCase):
     def test_typing_sends_and_shows_your_message(self):
         self.page.fill("#input", "hello <b>there</b>")
         self.page.press("#input", "Enter")
-        self.assertEqual(self.calls("send"), [["send", "hello <b>there</b>"]])
+        self.assertEqual(self.calls("send"), [["send", "hello <b>there</b>", []]])
         self.assertEqual(self.page.locator(".msg.you .bubble").last.inner_text(), "hello <b>there</b>")
+
+    def test_attaching_from_the_menu_then_sending(self):
+        self.page.click("#plus")
+        self.page.click("[data-pick=files]")
+        self.page.click("#plus")
+        self.page.click("[data-pick=screen]")
+        self.page.click("#plus")
+        self.page.click("[data-pick=screen]")      ## Your screen once is enough
+        self.assertEqual(self.page.locator("#attachments .att .nm").all_inner_texts(), ["notes.py", "Your screen"])
+        self.page.locator("#attachments .att .x").last.click()
+        self.assertEqual(self.calls("remove_attachment"), [["remove_attachment", "s1"]])
+        self.page.fill("#input", "what does this do?")
+        self.page.press("#input", "Enter")
+        self.assertEqual(self.calls("send"), [["send", "what does this do?", ["f1"]]])
+        self.assertEqual(self.page.locator(".msg.you .files .att .nm").all_inner_texts(), ["notes.py"])
+        self.assertEqual(self.page.locator("#attachments .att").count(), 0)
+
+    def test_files_alone_send_and_a_typed_y_with_files_is_a_message(self):
+        self.receive({"type": "approval", "id": "a1", "kind": "edit x.py", "details": "Replace:\na\n\nWith:\nb"})
+        self.page.click("#plus")
+        self.page.click("[data-pick=files]")
+        self.page.fill("#input", "y")
+        self.page.press("#input", "Enter")
+        self.assertEqual(self.calls("answer"), [])
+        self.page.click("#plus")
+        self.page.click("[data-pick=files]")
+        self.page.click("#send")
+        self.assertEqual(self.calls("send"), [["send", "y", ["f1"]], ["send", "", ["f1"]]])
+        self.assertEqual(self.page.locator(".msg.you").last.locator(".bubble").count(), 0)
+
+    def test_dropped_and_too_big_files(self):
+        self.page.evaluate("""() => {
+            const dt = new DataTransfer();
+            dt.items.add(new File([new Uint8Array([1, 2, 3])], "beach.png", { type: "image/png" }));
+            const big = new File(["x"], "huge.mov");
+            Object.defineProperty(big, "size", { value: 25 * 1048576 });
+            dt.items.add(big);
+            document.querySelector(".messages").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+        }""")
+        self.page.wait_for_function("document.querySelectorAll('#attachments .att').length === 2")
+        self.page.wait_for_function("!document.querySelector('#attachments .att.loading')")
+        add = self.calls("add_data")
+        self.assertEqual([(c[1], c[2]) for c in add], [("beach.png", "AQID")])
+        self.assertEqual(self.page.locator("#attachments .att img").count(), 1)
+        self.assertIn("over 20 MB", self.page.locator("#attachments .att.big").inner_text())
 
     def test_an_approval_is_a_click_or_a_typed_y(self):
         self.receive({"type": "approval", "id": "a1", "kind": "edit parse.py", "details": "Replace:\nold\n\nWith:\nnew"})
@@ -101,7 +150,7 @@ class Page(unittest.TestCase):
         self.page.click(".approve .btn.primary")
         self.page.fill("#input", "yes")
         self.page.press("#input", "Enter")
-        self.assertEqual(self.calls("send"), [["send", "yes"]])
+        self.assertEqual(self.calls("send"), [["send", "yes", []]])
         self.receive({"type": "approval_done", "id": "a3", "yes": True})
         self.assertEqual(self.page.locator(".approve .verdict.yes").inner_text(), "Approved")
         before = self.page.locator(".msg.you").count()

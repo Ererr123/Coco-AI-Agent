@@ -109,6 +109,22 @@
     padding: 6px 10px 2px; font: inherit; font-size: 15px; outline: none; overflow-y: auto;
   }
   .composer textarea::placeholder { color: var(--faint); }
+  .attachments { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 4px; }
+  .attachments:empty { display: none; }
+  .att {
+    position: relative; display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 6px 28px 6px 6px; max-width: 220px;
+  }
+  .att .ic { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; font: 600 10px var(--mono);
+             background: var(--caramel-soft); color: var(--cream); flex-shrink: 0; overflow: hidden; }
+  .att .ic img { width: 100%; height: 100%; object-fit: cover; }
+  .att .nm { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .att .sz { font-size: 11px; color: var(--faint); }
+  .att .x { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border: 0; border-radius: 50%;
+            background: var(--raised); color: var(--muted); font-size: 12px; line-height: 20px; padding: 0; }
+  .att .x:hover { color: var(--text); background: var(--line); }
+  .att.big .nm, .att.big .sz { color: var(--warn); }
+  .att.loading { opacity: .6; }
   .controls { display: flex; align-items: center; gap: 4px; }
   .controls .grow { flex: 1; }
   .ctl { height: 36px; min-width: 36px; border-radius: 18px; border: 0; background: transparent; color: var(--muted);
@@ -129,6 +145,15 @@
   .menu .mi { width: 22px; text-align: center; }
   .menu small { display: block; color: var(--faint); font-size: 11px; }
   .composer-hint { font-size: 11px; color: var(--faint); text-align: center; margin-top: 6px; }
+  /* Dropping files anywhere on the chat */
+  .drop {
+    position: absolute; inset: 8px; border: 2px dashed var(--caramel); border-radius: 16px; background: rgba(23,17,13,.88);
+    display: none; place-items: center; color: var(--cream); font-size: 16px; z-index: 6; pointer-events: none;
+  }
+  #chat.dragging .drop { display: grid; }
+  #chat { position: relative; }
+  .msg .files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-bottom: 6px; }
+  .msg .files .att { padding-right: 10px; }
 
   /* panels shared */
   .scroll { overflow-y: auto; padding: 18px 22px; }
@@ -180,7 +205,6 @@
   .banner { margin: 10px 22px 0; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 10px; color: var(--warn);
             background: rgba(217,165,74,.08); font-size: 13px; }
   .menu button[disabled] { opacity: .45; cursor: default; }
-  .menu .soon { padding: 6px 12px 4px; font-size: 11px; color: var(--faint); }
   .status .pulse.still { animation: none; background: var(--faint); }
   .empty { display: block; color: var(--faint); padding: 18px 2px; text-align: left; }
   .chip.stop { display: none; }

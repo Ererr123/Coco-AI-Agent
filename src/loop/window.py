@@ -23,6 +23,7 @@ from pathlib import Path
 
 LOOP = Path(__file__).resolve().parent
 UI = LOOP / "ui"
+NO_TEXT = "(No message, just what's attached.)"   ## Sent with files alone
 TEXT_BATCH_S = 0.05      ## Streamed text reaches the page in batches this often, not one call per token
 SPEAKING_POLL_S = 0.2    ## How often her voice is checked for speaking / quiet
 
@@ -30,9 +31,11 @@ SPEAKING_POLL_S = 0.2    ## How often her voice is checked for speaking / quiet
 class Core:
     """Input in, events out. push(event: dict) sends one event to the page (both windows)."""
 
-    def __init__(self, push, run_turn=None, voice=None, data_dir: Path | None = None):
+    def __init__(self, push, run_turn=None, voice=None, data_dir: Path | None = None, tray=None):
         import agent
+        import attachments
         self.agent = agent
+        self.tray = tray or attachments.Tray()
         self.push = push
         self.run_turn = run_turn or agent.run_agent
         self.voice = voice
@@ -41,12 +44,48 @@ class Core:
         self.muted = False
         self.data_dir = data_dir
         self._approvals: dict[str, dict] = {}
+        self._outgoing: dict[str, tuple] = {}   ## key -> (your text, attachments.compose's message, how many)
         self._lock = threading.Lock()
         self.stopping = threading.Event()
 
     ## ---------- from the page ----------
-    def submit(self, text: str) -> None:
-        self.inputs.put(("text", (text or "").strip()))
+    def submit(self, text: str, ids: list | None = None) -> None:
+        text = (text or "").strip()
+        attached, chips = self.tray.compose(ids or [])
+        if attached:
+            ## The queue carries (mode, text) pairs, so the files wait here under a key
+            key = uuid.uuid4().hex[:12]
+            self._outgoing[key] = (text or NO_TEXT, attached, len(chips))
+            self.inputs.put(("attached", key))
+        else:
+            self.inputs.put(("text", text))
+
+    def projects(self) -> list[dict]:
+        """Your code projects (the workspace server's --workspace name=path), for "From a project folder"."""
+        try:
+            from mcp_host import load_config
+            spec = load_config(self.agent.MCP_CONFIG, self.agent.MCP_LOCAL_CONFIG).get("workspace") or {}
+        except Exception:
+            return []
+        if not spec.get("enabled", True):
+            return []
+        args = [str(a) for a in spec.get("args", [])]
+        found = []
+        for flag, value in zip(args, args[1:]):
+            name, _, path = value.partition("=")
+            if flag == "--workspace" and name and path and Path(path).is_dir():
+                found.append({"name": name, "path": str(Path(path).resolve())})
+        return found
+
+    def project_of(self, path: str) -> str:
+        """ "name: relative/path" when the file is inside one of your projects, else "". """
+        for project in self.projects():
+            try:
+                rel = Path(path).resolve().relative_to(project["path"])
+            except ValueError:
+                continue
+            return f"{project['name']}: {rel.as_posix()}"
+        return ""
 
     def answer(self, approval_id: str, yes: bool) -> bool:
         """Your click (or typed y/n) on a change she wants to make. Never reached by voice."""
@@ -120,6 +159,10 @@ class Core:
         """One input. False when it's time to stop."""
         if mode == "eof":
             return False
+        attached, files = "", 0
+        if mode == "attached":
+            text, attached, files = self._outgoing.pop(text, ("", "", 0))
+            mode = "text"
         command = text.lower().strip(" .!?")
         if command in ("quit", "exit"):
             return False
@@ -132,11 +175,12 @@ class Core:
             return True
         if mode == "voice":
             self.push({"type": "user", "text": text, "mode": "voice"})
-        self.activity("Heard you" if mode == "voice" else "You typed", text[:120])
-        self.turn(text, mode)
+        self.activity("Heard you" if mode == "voice" else "You typed",
+                      text[:120] + (f" (+{files} attached)" if files else ""))
+        self.turn(text, mode, attached)
         return True
 
-    def turn(self, text: str, mode: str) -> None:
+    def turn(self, text: str, mode: str, attached: str = "") -> None:
         voice = self.voice
         if voice:
             voice.stop_speaking()   ## You've moved on: don't finish reading the last reply over the new one
@@ -152,7 +196,8 @@ class Core:
 
         start = len(self.history)
         try:
-            response = self.run_turn(text, self.history, on_text=on_text, input_mode=mode)
+            extra = {"attached": attached} if attached else {}
+            response = self.run_turn(text, self.history, on_text=on_text, input_mode=mode, **extra)
             if voice and not self.muted:
                 voice.end_reply(response, streamed=bool(streamed))
             self.push({"type": "reply_end", "text": response, "streamed": bool(streamed)})
@@ -236,8 +281,21 @@ class Api:
     def hello(self):
         return self._app.hello()
 
-    def send(self, text):
-        self._app.core.submit(text)
+    def send(self, text, ids=None):
+        self._app.core.submit(text, ids)
+        return True
+
+    def pick_files(self, kind):
+        return self._app.pick_files(kind)
+
+    def add_data(self, name, b64):
+        return self._app.core.tray.add_data(name, b64)
+
+    def add_screen(self):
+        return self._app.core.tray.add_screen()
+
+    def remove_attachment(self, attachment_id):
+        self._app.core.tray.remove(attachment_id)
         return True
 
     def answer(self, approval_id, yes):
@@ -301,7 +359,10 @@ class App:
         self._mascot_size = (260, 460)
         self.problems: list[str] = []
         self.voice_problem = None
-        self.core = Core(self.post)   ## Voice joins once it's loaded (_load_voice), so the window opens at once
+        import attachments
+        ## Voice joins once it's loaded (_load_voice), so the window opens at once. The tray starts empty:
+        ## last session's attached files are deleted.
+        self.core = Core(self.post, tray=attachments.Tray(fresh=True))
 
     def _load_voice(self) -> None:
         args = self.args
@@ -379,7 +440,24 @@ class App:
 
     def hello(self) -> dict:
         self.page_ready.set()
-        return {"name": "Coco", "voice": self.voice_info(), "problems": self.problems}
+        return {"name": "Coco", "voice": self.voice_info(), "problems": self.problems,
+                "projects": [p["name"] for p in self.core.projects()]}
+
+    ## ---------- attaching files ----------
+    PICK_TYPES = {
+        "photos": ("Pictures (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)",),
+        "files": ("All files (*.*)",),
+        "project": ("All files (*.*)",),
+    }
+
+    def pick_files(self, kind: str) -> list[dict]:
+        """The native Open dialog. "project" starts in your first project; the files keep their place in it."""
+        import webview
+        projects = self.core.projects() if kind == "project" else []
+        paths = self.main.create_file_dialog(
+            webview.FileDialog.OPEN, directory=projects[0]["path"] if projects else "", allow_multiple=True,
+            file_types=self.PICK_TYPES.get(kind, self.PICK_TYPES["files"])) or []
+        return [self.core.tray.add_file(path, project=self.core.project_of(path)) for path in paths]
 
     ## ---------- startup ----------
     def _start_agent(self) -> None:

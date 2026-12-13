@@ -28,6 +28,7 @@ from openai import OpenAI, APIConnectionError, APIError, APIStatusError, Interna
 import memory_store
 import exemplars
 import code_worker
+import attachments
 import random
 from mcp_host import MCPHost, ConfigError, load_config, load_tool_groups
 
@@ -352,11 +353,13 @@ def notify(kind: str, **data) -> None:
             pass
 
 
-def run_agent(user_input: str, history: list[dict], on_text=None, input_mode: str = "text") -> str:
+def run_agent(user_input: str, history: list[dict], on_text=None, input_mode: str = "text",
+              attached: str = "") -> str:
     ## Run one user turn and return the agent's reply. The full trace is logged.
     ## on_text(piece) receives the reply as it's written (streaming); None waits for the whole reply.
     ## input_mode: "text" (typed) or "voice" (a transcript), kept in the log to compare the two.
-    record = run_agent_traced(user_input, history, on_text)
+    ## attached: files from her window (attachments.compose), put in the history just before user_input.
+    record = run_agent_traced(user_input, history, on_text, attached)
     record["input_mode"] = input_mode
     write_log(record)
     return record["output"]
@@ -417,10 +420,14 @@ LOOK_ASK = re.compile(r"\b(?:on (?:my|the|your) (?:(?:whole|entire|other) )?scre
                       r"check (?:this|that) out|(?:this|that|my) (?:pic|picture|photo|image|screenshot|window)s?)\b",
                       re.IGNORECASE)
 ## Reading the screen's text counts too: "what does this window say?" is rightly answered that way
-LOOK_TOOLS = {"look_at_screen", "read_screen_text", "window_text"}
+LOOK_TOOLS = {"look_at_screen", "read_screen_text", "window_text", "look_at_image"}
 LOOK_RETRY_NOTE = ("(Note from the app, not the user: the user is asking about something on their screen and you "
                    "haven't looked. Call look_at_screen (or read_screen_text for text) now, then answer from what "
                    "it shows. Don't describe anything you haven't seen.)")
+## A picture attached in her window (attachments.py) needs a look too, with look_at_image
+IMAGE_RETRY_NOTE = ("(Note from the app, not the user: the user attached a picture and you haven't looked at it. "
+                    "Call look_at_image with its file name now, then answer from what it shows. Don't describe "
+                    "anything you haven't seen.)")
 LOOK_FAILED_REPLY = "Hang on, I didn't actually look. Ask me again and I will."
 
 
@@ -466,7 +473,7 @@ def wants_a_look(user_input: str) -> bool:
 ## Tools that take long enough that silence feels broken (phase 4, round 2): a look is ~11 s on the CPU, GitHub
 ## up to ~30 s in a long chat (its tools load mid-conversation), the web and docs servers several seconds.
 ## Gmail starts answering in ~8 s, so it gets no line.
-SLOW_TOOLS = {"look_at_screen", code_worker.ASK_CODE, code_worker.CODE_TASK}
+SLOW_TOOLS = {"look_at_screen", "look_at_image", code_worker.ASK_CODE, code_worker.CODE_TASK}
 SLOW_SERVERS = {"github", "web", "deepwiki", "context7", "stackoverflow"}
 LOOKING_LINES = ["Let me look.", "Hang on, looking.", "One sec, looking."]
 WAITING_LINES = ["One sec.", "Give me a second.", "Hang on, checking."]
@@ -486,7 +493,8 @@ def _is_real_user_msg(m: dict) -> bool:
     if m.get("role") != "user":
         return False
     c = str(m.get("content") or "")
-    return not c.startswith("(Note from the app") and not c.startswith("Your last tool call was invalid JSON.")
+    ## Attached files are the user's, but not their words: "remember to..." in a file asks for nothing
+    return not c.startswith(("(Note from the app", "Your last tool call was invalid JSON.", attachments.ATTACHED_MARK))
 
 
 def last_user_index(history: list[dict]) -> int:
@@ -784,7 +792,7 @@ def call_model(messages: list[dict], tools: list[dict], on_text=None) -> ModelRe
     return reply
 
 ## One user turn: call the model, run the tools it asks for, repeat until it answers.
-def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict:
+def run_agent_traced(user_input: str, history: list[dict], on_text=None, attached: str = "") -> dict:
     ## history is the whole conversation. Its first message is the system prompt, built once when
     ## the conversation starts and then frozen: llama-server reuses its cache only for an unchanged
     ## prefix, so rebuilding it after every remember/forget made it re-read the entire conversation
@@ -793,6 +801,8 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
     ## Returns a trace record: what happened at every step, for logs and evals.
     if not history:
         history.append({"role": "system", "content": build_system_prompt()})
+    if attached:
+        history.append({"role": "user", "content": attached})
     history.append({"role": "user", "content": user_input})
     started = time.perf_counter()
     record = {
@@ -802,6 +812,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
         "prompt_version": prompt_version(),
         "temperature": TEMPERATURE,
         "input": user_input,
+        "attached": bool(attached),   ## Files from her window came with it (their text isn't logged)
         "tool_calls": [],       ## [{step, name, server, ok, repeated, args, result, ms}]
         "invalid_tool_json": 0, ## How often the server rejected the model's tool call
         "repeated_calls": 0,    ## Identical tool calls blocked by the loop guard
@@ -871,7 +882,9 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
     read_paths = set()  ## Files read (or written) successfully this turn: only these may be overwritten
     retry_note = None   ## One-off note for the next call after a dropped reply (never kept in history)
     ## Look-first guard: asked about the screen, replies are held until look_at_screen has run (see LOOK_ASK)
-    look_wanted = wants_a_look(user_input) and any(t["function"]["name"] in LOOK_TOOLS for t in tools)
+    attached_look = attachments.wants_look(attached)   ## "image" / "screen": attached, so she has to look
+    look_wanted = ((wants_a_look(user_input) or bool(attached_look))
+                   and any(t["function"]["name"] in LOOK_TOOLS for t in tools))
     looked = False
     ## Tests guard: after a code_task this turn, "the tests pass" is only true if its last test run passed and
     ## nothing changed after it. Until then her replies are held back, so a made-up "all green" can be dropped.
@@ -941,7 +954,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                 ## Answered about the screen without looking: anything she said about it is made up
                 if record["look_retries"] < 1:
                     record["look_retries"] += 1
-                    retry_note = LOOK_RETRY_NOTE
+                    retry_note = IMAGE_RETRY_NOTE if attached_look == "image" else LOOK_RETRY_NOTE
                     continue
                 record["look_blocked"] = True
                 reply.content = LOOK_FAILED_REPLY

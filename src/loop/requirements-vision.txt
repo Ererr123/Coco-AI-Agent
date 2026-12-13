@@ -9,5 +9,5 @@ winrt-Windows.Storage.Streams>=3.0
 winrt-Windows.Globalization>=3.0
 winrt-Windows.Foundation>=3.0
 winrt-Windows.Foundation.Collections>=3.0
-# Evals only: evals/vision_evals.py draws its test images, evals/picture_evals.py reads the picture set
+# Pictures attached in her window (look_at_image, and the thumbnails); evals/vision_evals.py and picture_evals.py
 pillow>=11.0
