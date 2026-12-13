@@ -137,7 +137,10 @@ class Answers(unittest.TestCase):
 
     def test_wordings_that_stay_yours(self):
         for label in ("Are you related to, or in a close personal relationship with, any current Acme employee?*",
-                      "What is your visa status?", "Pronouns *", "Have you applied for another role with Acme in the last 6 months?*"):
+                      "What is your visa status?", "Pronouns *", "Have you applied for another role with Acme in the last 6 months?*",
+                      "If you are on F-1 or OPT, what is your expiration date?",
+                      "What is your country of citizenship?",
+                      "Have you ever worked for a competitor?"):
             self.assertIsNone(self.value(label), label)
 
     def test_undergraduate_gpa_and_ranges(self):

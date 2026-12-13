@@ -491,6 +491,16 @@ class CommandPolicy(unittest.TestCase):
         self.assertNotEqual(cs.command_policy("git log a..b")[0], "never")
         self.assertNotEqual(cs.command_policy("curl https://example.com/x/y")[0], "never")
 
+    def test_arbitrary_test_targets_and_bare_paths_are_caught(self):
+        self.assertEqual(cs.command_policy("python -m unittest some_module"), ("ask", ""))
+        self.assertEqual(cs.command_policy("pytest app/main.py"), ("ask", ""))
+        self.assertEqual(cs.command_policy("pytest -c evil.ini"), ("ask", ""))
+        for cmd in ("pytest -pevil", "pytest -cevil.ini", "pytest --override-ini=addopts=-pevil", "pytest --rootdir=x"):
+            self.assertEqual(cs.command_policy(cmd), ("ask", ""), cmd)
+        self.assertEqual(cs.command_policy("pytest tests/test_parse.py -q"), ("auto", ""))
+        self.assertEqual(cs.command_policy("ls ~")[0], "never")
+        self.assertEqual(cs.command_policy("type C:secret.txt")[0], "never")
+
 
 if __name__ == "__main__":
     unittest.main()

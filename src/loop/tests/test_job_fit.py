@@ -158,6 +158,20 @@ class FitScoreTest(unittest.TestCase):
         self.assertEqual(self.score("most"), 7)
 
 
+class FitDecidedTest(unittest.TestCase):
+    def test_re_rating_leaves_skips_it_didnt_make(self):
+        row = lambda status, note, fit="8": {"status": status, "note": note, "fit": fit}
+        self.assertTrue(job_fit.fit_decided(row("ready", "8/10, most coding. Builds apps.")))
+        self.assertTrue(job_fit.fit_decided(row("low fit", "5/10, some coding. Reports.")))
+        self.assertTrue(job_fit.fit_decided(row("skipped", "needs 3+ years. 6/10, most coding. Builds apps.")))
+        self.assertTrue(job_fit.fit_decided(row("skipped", "needs an active clearance. 9/10, most coding. Apps.")))
+        ## Duplicates and filtered titles were skipped by job_finder: re-rating must not bring them back
+        self.assertFalse(job_fit.fit_decided(row("skipped", "duplicate of 1234")))
+        self.assertFalse(job_fit.fit_decided(row("skipped", "title has 'senior'")))
+        self.assertFalse(job_fit.fit_decided(row("applied", "8/10, most coding.")))
+        self.assertFalse(job_fit.fit_decided(row("ready", "", fit="")))
+
+
 class RateTest(unittest.TestCase):
     def client(self, out):
         self.requests = []
@@ -186,6 +200,10 @@ class RateTest(unittest.TestCase):
     def test_long_descriptions_are_cut(self):
         job_fit.rate(self.ROW, "x" * 50_000, "RESUME", self.client(rating()), "m")
         self.assertLess(len(self.requests[0]["messages"][1]["content"]), job_fit.MAX_DESCRIPTION_CHARS + 500)
+
+    def test_unanswered_clearance_skips_active_clearance(self):
+        status, _ = job_fit.decide(rating(clearance="active clearance required"), {"security_clearance": "?"})
+        self.assertEqual(status, "skipped")
 
 
 if __name__ == "__main__":

@@ -101,6 +101,13 @@ fill** (Greenhouse 7, Ashby 5, Lever 1); the rest are Workday (24) and other sys
 Raw ratings are saved from now on (`job_data/ratings/`), so `job_fit.py --recompute` rescores after a
 scoring or profile change without the model.
 
+**Re-rated 2026-12-12** (raw ratings saved, "some coding" ceiling 7, MetroStar and Gruve read from
+Greenhouse): 136 → **71 ready, 38 low fit, 27 skipped** (13 active clearance, 10 duplicates, 2 years, 2 titles).
+**18 ready ones Coco can fill** (Greenhouse 11, Ashby 5, Lever 2); 31 Workday. 10 pages answered "429 Too Many
+Requests" (mostly Workday) and were rated without a description (capped at 6); the next `--rescore` retries them.
+Bug found and fixed: `--rescore` and `--recompute` re-decided every skipped job, which brought duplicates and
+filtered titles back into the queue. They now only touch jobs whose status the fit check set (`fit_decided`).
+
 ### Fit check benchmark: Coco vs Claude vs you (`src/loop/evals/fit_bench.py`)
 
 30 queued jobs (fixed seed): 11 ready, 13 low fit (all 10 the dev-title rule moves), 6 skipped for years or

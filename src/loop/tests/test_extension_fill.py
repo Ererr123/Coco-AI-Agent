@@ -146,6 +146,34 @@ class Fill(unittest.TestCase):
         self.fill(page)
         self.assertEqual(self.val(page, "#hear"), "A friend")
 
+    def test_unnamed_attestation_checkbox_stays_checkbox_and_unchecked(self):
+        page = self.open("greenhouse.html")
+        page.evaluate("""() => {
+            const cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.id = 'unnamed_cert';
+            const lbl = document.createElement('label');
+            lbl.htmlFor = 'unnamed_cert'; lbl.textContent = 'I certify everything is true';
+            document.querySelector('form').append(cb, lbl);
+        }""")
+        fields, out = self.fill(page)
+        unnamed = next(f for f in fields if "I certify everything is true" in f["label"])
+        self.assertEqual(unnamed["kind"], "checkbox")
+        self.assertIn("I certify everything is true", out["left"])
+        self.assertFalse(page.is_checked("#unnamed_cert"))
+
+    def test_thank_you_in_intro_does_not_log_failed_submit(self):
+        page = self.open("greenhouse.html")
+        page.evaluate("""() => {
+            const p = document.createElement('p');
+            p.textContent = 'Thank you for your interest in joining Acme!';
+            document.body.prepend(p);
+            window.__invalid = true;
+        }""")
+        self.fill(page)
+        page.click("button[type=submit]")
+        page.wait_for_timeout(1200)
+        self.assertFalse(page.evaluate("window.__sent.some(m => m.type === 'submitted')"))
+
 
 if __name__ == "__main__":
     unittest.main()

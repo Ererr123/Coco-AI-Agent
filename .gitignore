@@ -29,6 +29,8 @@ src/loop/eval_results/
 src/loop/speed_results/
 src/loop/voice_results/
 src/loop/vision_results/
+# Chromium's log, left by Playwright runs
+debug.log
 __pycache__/
 *.pyc
 .venv/

@@ -14,7 +14,7 @@
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     return (r.width > 0 || r.height > 0) && s.visibility !== "hidden" && s.display !== "none";
   };
-  const ATTEST = /\b(acknowledg|certif|attest|agree|consent|i have read|i understand)/i;
+  const ATTEST = /\b(acknowledg|certif|attest|agree|consent|i have read|i understand|accurate|true and complete|privacy (policy|notice)|terms)\w*/i;
 
   // ---------- reading the form ----------
   function labelOf(el) {
@@ -68,9 +68,10 @@
       !["hidden", "submit", "button", "reset", "image"].includes(el.type) && !el.disabled && visible(el)
       && !el.closest("#coco-panel-host"));
     for (const el of all) {
-      if ((el.type === "radio" || el.type === "checkbox") && el.name) {
-        if (!groups.has(el.name)) groups.set(el.name, []);
-        groups.get(el.name).push(el);
+      if (el.type === "radio" || el.type === "checkbox") {
+        const gname = el.name || `__unnamed_${keyed.length}_${groups.size}`;
+        if (!groups.has(gname)) groups.set(gname, []);
+        groups.get(gname).push(el);
         continue;
       }
       const kind = el.type === "file" ? "file" : el.tagName === "SELECT" ? "select" : el.tagName === "TEXTAREA" ? "textarea"
@@ -187,11 +188,15 @@
       if (!b || watching) return;
       if (!(b.type === "submit" || /submit|apply/i.test(textOf(b) || b.value || ""))) return;
       watching = true;
+      const hadForm = !!document.querySelector("form");
+      const beforeDone = DONE.test(textOf(document.body));
       const typed = leftForYou.map(x => ({ label: x.label, value: currentValue(x.entry) }))
         .filter(t => t.value && !ATTEST.test(t.label));
       const started = Date.now(), url = location.href;
       const timer = setInterval(async () => {
-        if (DONE.test(textOf(document.body)) || /\/thanks|confirmation|submitted/i.test(location.pathname)) {
+        const urlConfirmed = location.href !== url && /\/thanks|confirmation|submitted/i.test(location.pathname);
+        const textConfirmed = DONE.test(textOf(document.body)) && (!beforeDone || !hadForm || !document.querySelector("form"));
+        if (urlConfirmed || textConfirmed) {
           clearInterval(timer);
           const r = await send({ type: "submitted", url, title: document.title, typed });
           status(r.ok ? `Logged. ${r.data.remembered.length ? "Saved your new answers for next time." : ""}` : r.error);

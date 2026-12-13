@@ -102,7 +102,8 @@ def all_files(root: Path) -> list[str]:
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.endswith(".egg-info"))
             rel = Path(folder).relative_to(root)
             files += [(rel / n).as_posix() for n in names]
-    return sorted(f for f in files if not SECRET.search(f) and not set(PurePosixPath(f).parts) & SKIP_DIRS)
+    return sorted(f for f in files if not SECRET.search(f) and not set(PurePosixPath(f).parts) & SKIP_DIRS
+                  and (root / f).resolve().is_relative_to(root))
 
 
 def matches_glob(rel: str, pattern: str) -> bool:
@@ -530,7 +531,7 @@ NEVER = [
     (re.compile(r"\bRemove-Item\b[^\n;&|]*-Recurse\b", re.I), "deleting folders"),
     (re.compile(r"\bformat\s+[a-z]:", re.I), "formatting a drive"),
     ## Anything that points outside the workspace: drive paths, network paths, Unix absolute paths, home, '..'
-    (re.compile(r"(^|[\s'\"=(])([a-z]:[\\/]|\\\\|~[\\/]|/(?:[\w.-]+/)+|/(etc|usr|home|bin|var|tmp|mnt|root|Users)\b)",
+    (re.compile(r"(^|[\s'\"=(])([a-z]:|\\\\|~(?=$|\s|[\\/])|/(?:[\w.-]+/)+|/(etc|usr|home|bin|var|tmp|mnt|root|Users)\b)",
                 re.I), "a path outside the project"),
     (re.compile(r"(^|[\s'\"=(\\/])\.\.([\\/]|\s|$)"), "a path outside the project"),
 ]
@@ -540,13 +541,31 @@ SHELL_CONTROL = re.compile(r"[;&|<>`$%^]|\n")   ## Chaining, pipes, redirects, s
 WRITES_A_FILE = re.compile(r"(^|\s)(--output|-o)\b")
 
 
+## pytest options that load other code or config: plugins (-p), a config file (-c), ini overrides (addopts can
+## add -p). Also glued to their value ("-pevil", "--rootdir=x")
+UNSAFE_TEST_FLAG = re.compile(r"(^|\s)(-[cp]\S*|--(config|rootdir|confcutdir|import-mode|override-ini|pyargs)\S*)")
+NON_TEST_PY = re.compile(r"(?:^|\s)(?!tests[/\\]|test_)\S+\.py\b", re.I)
+SAFE_UNITTEST_ARGS = re.compile(r"^(discover(\s|$)|(tests[/\\.]|test_)\S*(\s|$))", re.I)
+
+
+def _safe_auto_test(command: str) -> bool:
+    m = re.match(r"^(?:(?:python3?|py)\s+-m\s+)?(pytest|py\.test|unittest)(?:\s+(.*))?$", command, re.I)
+    if not m:
+        return True
+    runner, rest = m.group(1).lower(), (m.group(2) or "").strip()
+    if runner == "unittest":
+        return not rest or bool(SAFE_UNITTEST_ARGS.match(rest))
+    return not UNSAFE_TEST_FLAG.search(rest) and not NON_TEST_PY.search(rest)
+
+
 def command_policy(command: str) -> tuple[str, str]:
     """("never", why) / ("auto", "") / ("ask", "")."""
     command = (command or "").strip()
     for rx, why in NEVER:
         if rx.search(command):
             return "never", why
-    if AUTO.match(command) and not SHELL_CONTROL.search(command) and not WRITES_A_FILE.search(command):
+    if (AUTO.match(command) and not SHELL_CONTROL.search(command)
+            and not WRITES_A_FILE.search(command) and _safe_auto_test(command)):
         return "auto", ""
     return "ask", ""
 

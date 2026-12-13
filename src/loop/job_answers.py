@@ -107,16 +107,16 @@ RULES = [
     (r"(legally |currently )?(authori[sz]ed|eligible|permitted) to work|authori[sz]ation to work",
      lambda p, c: yes_no(known(p, "authorized_to_work_in_us"))),
     ## Visa status: a citizen holds none (after sponsorship, which some of these questions also ask)
-    (r"\bf ?1\b|\bopt\b|nonimmigrant|visa holder|h ?1 ?b",
+    (r"(?:^|\b)(?:are you|do you|currently)\b.*(?:\bf ?1\b|\bopt\b|nonimmigrant|visa holder|h ?1 ?b)\b(?!.*(?:expir|date|type|specify|which))",
      lambda p, c: NO if yes_no(known(p, "us_citizen")) == YES else None),
     (r"(over|at least) (the age of )?18|18 years (of age|old)", lambda p, c: yes_no(known(p, "over_18"))),
-    (r"\b(u ?s|united states) citizen|citizenship", lambda p, c: yes_no(known(p, "us_citizen"))),
+    (r"^(?!.*\bcountry\b).*(?:\b(u ?s|united states) citizen|citizenship)", lambda p, c: yes_no(known(p, "us_citizen"))),
     (r"clearance", lambda p, c: NO if (known(p, "security_clearance") or "").lower() in ("none", "no") else None),
     ## History and plans
     (r"(previously|ever|before) (been )?(work|employ)\w*|(worked|employed) (for|at|by) .* (before|previously)"
      r"|are you (a |an )?(current|former|previous) (or (former|previous) )?(\w+ )?employee",
      ## "Are you related to any current employee?" is about someone else: yours to answer
-     lambda p, c: None if re.search(r"relat|family|friend|know|refer", c["q"]) else yes_no(known(p, "previously_worked_here"))),
+     lambda p, c: None if re.search(r"relat|family|friend|know|refer|\b(competitor|government|defense|public sector|agency|another|other)\b", c["q"]) else yes_no(known(p, "previously_worked_here"))),
     (r"relocat", lambda p, c: yes_no(known(p, "willing_to_relocate"))),
     (r"(open to|comfortable with|able to work) .*remote|remote work", lambda p, c: yes_no(known(p, "remote_ok"))),
     (r"(earliest|available|availability|when can you|desired) .*(start|begin)|^start date", lambda p, c: known(p, "earliest_start")),
@@ -190,7 +190,7 @@ def answer_field(field: dict, profile: dict, saved: dict, description: str = "")
         else:
             out["why"] = "not your resume (cover letter or other file): left empty"
         return out
-    if kind in ("checkbox", "radio", "select", "combobox") and ATTESTATION.search(label):
+    if ATTESTATION.search(label) and kind in ("checkbox", "radio", "select", "combobox", "text"):
         out["why"] = "a statement you agree to: yours to tick"
         return out
     if not q:

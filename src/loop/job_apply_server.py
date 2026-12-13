@@ -78,19 +78,20 @@ class Desk:
     ## ---- what to do next ----
     def next_job(self, now: datetime | None = None) -> dict:
         now = now or datetime.now()
-        p, log = self.profile(), self.log()
+        with self.lock:
+            p, log, queue = self.profile(), self.log(), self.queue()
         times = [datetime.fromisoformat(r["time"]) for r in log]
         today = sum(t.date() == now.date() for t in times)
         cap = int(p.get("max_per_day") or 10)
         if today >= cap:
             return {"wait": f"{today} applications today: that's your daily limit ({cap}). More tomorrow."}
-        gap = int(p.get("min_minutes_between") or 0)
+        gap = int(p.get("min_minutes_between") or 4)
         if times and now - max(times) < timedelta(minutes=gap):
             left = gap - int((now - max(times)).total_seconds() // 60)
             return {"wait": f"Next one in {left} minute(s): applications are spaced at least {gap} minutes apart."}
         per_company = int(p.get("max_per_company_30_days") or 2)
         recent = [r["company"].lower() for r, t in zip(log, times) if now - t < timedelta(days=30)]
-        ready = [r for r in self.queue() if r["status"] == "ready" and r["ats"] in jf.FILLABLE
+        ready = [r for r in queue if r["status"] == "ready" and r["ats"] in jf.FILLABLE
                  and recent.count(r["company"].lower()) < per_company]
         if not ready:
             return {"wait": "No ready jobs the extension can fill right now. Coco finds more each day."}
@@ -100,8 +101,10 @@ class Desk:
 
     ## ---- filling ----
     def answers(self, url: str, title: str, fields: list[dict]) -> dict:
-        p = self.profile()
-        row = self.find(url, self.queue())
+        with self.lock:
+            p = self.profile()
+            row = self.find(url, self.queue())
+            saved = ja.load_answers(self.data / "answers.md")
         kind = row["resume"] if row else jf.pick_resume(title or "")
         desc_path = self.data / "descriptions" / f"{row['id']}.txt" if row else None
         description = desc_path.read_text(encoding="utf-8") if desc_path and desc_path.exists() else ""
@@ -112,7 +115,7 @@ class Desk:
                       "data": base64.b64encode(resume_path.read_bytes()).decode()}
         return {"job": ({k: row[k] for k in ("id", "company", "title", "fit", "status")} if row else None),
                 "resume_kind": kind, "resume": resume,
-                "answers": ja.answer_form(fields, p, description, ja.load_answers(self.data / "answers.md"))}
+                "answers": ja.answer_form(fields, p, description, saved)}
 
     ## ---- after you press Submit ----
     def submitted(self, url: str, title: str, typed: list[dict], now: datetime | None = None) -> dict:
@@ -150,9 +153,10 @@ class Desk:
 
     def status(self, now: datetime | None = None) -> dict:
         now = now or datetime.now()
-        p = self.profile()
-        today = sum(datetime.fromisoformat(r["time"]).date() == now.date() for r in self.log())
-        ready = sum(r["status"] == "ready" and r["ats"] in jf.FILLABLE for r in self.queue())
+        with self.lock:
+            p, log, queue = self.profile(), self.log(), self.queue()
+        today = sum(datetime.fromisoformat(r["time"]).date() == now.date() for r in log)
+        ready = sum(r["status"] == "ready" and r["ats"] in jf.FILLABLE for r in queue)
         return {"today": today, "cap": int(p.get("max_per_day") or 10), "ready": ready}
 
 

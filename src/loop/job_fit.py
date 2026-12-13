@@ -252,10 +252,20 @@ def decide(rating: dict, profile: dict) -> tuple[str, str]:
         gist += " Missing: " + "; ".join(gaps[:4]) + "."
     if years >= 3:
         return "skipped", f"needs {years}+ years. {gist}"
-    if clearance == "active clearance required" and profile.get("security_clearance", "").lower() in ("", "none", "no"):
+    if clearance == "active clearance required" and profile.get("security_clearance", "").strip().lower() in ("", "none", "no", jf.UNANSWERED.lower()):
         return "skipped", f"needs an active clearance. {gist}"
     min_fit = int(profile.get("min_fit") or 7)
     return ("ready" if rating["fit"] >= min_fit else "low fit"), gist
+
+
+FIT_SKIP = re.compile(r"needs (\d+\+ years|an active clearance)\. \d+/10")   ## A skip decide() wrote
+
+
+def fit_decided(row: dict) -> bool:
+    """Whether the row's status came from the fit check, so re-rating may change it. A skip for any other reason
+    (a duplicate, the title or place filters) isn't the fit check's to undo."""
+    return bool(row.get("fit")) and (row["status"] in ("ready", "low fit")
+                                     or (row["status"] == "skipped" and bool(FIT_SKIP.match(row.get("note") or ""))))
 
 
 def recompute() -> int:
@@ -265,7 +275,7 @@ def recompute() -> int:
     changed = 0
     for row in queue:
         path = RATINGS / f"{row['id']}.json"
-        if row["status"] not in ("ready", "low fit", "skipped") or not row.get("fit") or not path.exists():
+        if not fit_decided(row) or not path.exists():
             continue
         rating = score(json.loads(path.read_text(encoding="utf-8")), row["title"])
         status, note = decide(rating, profile)
@@ -294,7 +304,7 @@ def main() -> int:
     queue_path = jf.DATA / "jobs.csv"
     queue = jf.read_queue(queue_path)
     todo = [r for r in queue if r["status"] == "new"
-            or (args.rescore and r["status"] in ("ready", "low fit", "skipped") and r.get("fit"))]
+            or (args.rescore and fit_decided(r))]
     if args.limit:
         todo = todo[:args.limit]
     print(f"Rating {len(todo)} job(s).")
