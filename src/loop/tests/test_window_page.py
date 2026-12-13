@@ -1,0 +1,114 @@
+"""Coco's window page (ui/index.html) in headless Chromium, with a stand-in for window.pywebview.api."""
+import sys
+import unittest
+from pathlib import Path
+
+LOOP = Path(__file__).resolve().parent.parent
+
+FAKE_API = """
+window.calls = [];
+window.pywebview = { api: new Proxy({}, { get: (_, name) => (...args) => {
+  window.calls.push([name, ...args]);
+  if (name === "hello") return Promise.resolve({ voice: { voice: true, can_listen: true, listening: false, muted: false }, problems: [] });
+  if (name === "memory") return Promise.resolve({ sections: [{ name: "Facts", items: ["The user's name is Palmtree"] }] });
+  return Promise.resolve(true);
+} }) };
+window.addEventListener("DOMContentLoaded", () => window.dispatchEvent(new Event("pywebviewready")));
+"""
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:   ## pragma: no cover
+    sync_playwright = None
+
+
+@unittest.skipIf(sync_playwright is None, "playwright not installed")
+class Page(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+
+    def setUp(self):
+        self.page = self.browser.new_page()
+        self.errors = []
+        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
+        self.page.add_init_script(FAKE_API)
+        self.page.goto((LOOP / "ui" / "index.html").as_uri())
+        self.page.wait_for_function("window.calls.some(c => c[0] === 'hello')")
+
+    def tearDown(self):
+        self.page.close()
+        self.assertEqual(self.errors, [])
+
+    def receive(self, *events):
+        self.page.evaluate("evs => coco.receive(evs)", list(events))
+
+    def calls(self, name):
+        return self.page.evaluate("n => window.calls.filter(c => c[0] === n)", name)
+
+    def test_a_reply_streams_in_with_its_tools(self):
+        self.receive({"type": "reply_start"}, {"type": "text", "text": "Reading it. "},
+                     {"type": "tool", "name": "read_file"}, {"type": "tool_done", "name": "read_file", "ok": True, "ms": 5},
+                     {"type": "text", "text": "Use **`x`** here."}, {"type": "reply_end", "text": "", "streamed": True})
+        bubble = self.page.locator(".msg.coco .bubble").last
+        self.assertEqual(bubble.inner_text(), "Reading it. Use x here.")
+        self.assertEqual(bubble.locator("b code").inner_text(), "x")
+        self.assertEqual(self.page.locator(".tool.ok").inner_text(), "read file")
+
+    def test_markup_in_a_reply_is_text_not_html(self):
+        self.receive({"type": "reply_start"},
+                     {"type": "text", "text": '<img src=x onerror="window.pwned=1"><script>window.pwned=2</script>'},
+                     {"type": "reply_end", "text": "", "streamed": True})
+        self.assertIsNone(self.page.evaluate("window.pwned"))
+        self.assertIn("<img src=x", self.page.locator(".msg.coco .bubble").last.inner_text())
+
+    def test_typing_sends_and_shows_your_message(self):
+        self.page.fill("#input", "hello <b>there</b>")
+        self.page.press("#input", "Enter")
+        self.assertEqual(self.calls("send"), [["send", "hello <b>there</b>"]])
+        self.assertEqual(self.page.locator(".msg.you .bubble").last.inner_text(), "hello <b>there</b>")
+
+    def test_an_approval_is_a_click_or_a_typed_y(self):
+        self.receive({"type": "approval", "id": "a1", "kind": "edit parse.py", "details": "Replace:\nold\n\nWith:\nnew"})
+        self.assertEqual(self.page.locator(".diff .del").inner_text(), "-old")
+        self.assertEqual(self.page.locator(".diff .add").inner_text(), "+new")
+        self.page.click(".approve .btn.primary")
+        self.assertEqual(self.calls("answer"), [["answer", "a1", True]])
+        ## A typed "n" answers the newest waiting change instead of being sent as a message
+        self.receive({"type": "approval", "id": "a2", "kind": "run a command", "details": "pip install x"})
+        self.page.fill("#input", "n")
+        self.page.press("#input", "Enter")
+        self.assertEqual(self.calls("answer")[-1], ["answer", "a2", False])
+        self.assertEqual(self.calls("send"), [])
+        self.receive({"type": "approval_done", "id": "a2", "yes": False})
+        self.assertEqual(self.page.locator(".approve .verdict.no").inner_text(), "Rejected")
+
+    def test_memory_panel_and_states(self):
+        self.page.click(".tab[data-id=memory]")
+        self.page.wait_for_selector(".mem")
+        self.assertIn("Palmtree", self.page.locator(".mem").inner_text())
+        self.receive({"type": "state", "state": "tool", "detail": "look at screen"})
+        self.assertEqual(self.page.locator("#statusText").inner_text(), "Using look at screen")
+
+    def test_answered_approval_does_not_swallow_next_yes_and_clear_dot(self):
+        self.receive({"type": "approval", "id": "a3", "kind": "edit x.py", "details": "Replace:\na\n\nWith:\nb"})
+        self.page.click(".approve .btn.primary")
+        self.page.fill("#input", "yes")
+        self.page.press("#input", "Enter")
+        self.assertEqual(self.calls("send"), [["send", "yes"]])
+        self.receive({"type": "approval_done", "id": "a3", "yes": True})
+        self.assertEqual(self.page.locator(".approve .verdict.yes").inner_text(), "Approved")
+        before = self.page.locator(".msg.you").count()
+        self.page.fill("#input", "clear.")
+        self.page.press("#input", "Enter")
+        self.assertEqual(self.page.locator(".msg.you").count(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

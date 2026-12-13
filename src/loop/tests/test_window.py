@@ -1,0 +1,168 @@
+"""Coco's window logic (window.Core), without a window: input in, events out, approvals only by click."""
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+LOOP = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(LOOP)]
+import window  # noqa: E402
+import job_finder as jf  # noqa: E402
+from tests.test_job_apply_server import Base as JobBase  # noqa: E402
+
+
+def fake_turn(reply="Hi, Palmtree.", pieces=("Hi, ", "Palmtree.")):
+    def run(text, history, on_text=None, input_mode="text"):
+        history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
+        for p in pieces:
+            on_text(p)
+        return reply
+    return run
+
+
+class CoreTest(unittest.TestCase):
+    def make(self, run_turn=None):
+        self.events = []
+        return window.Core(self.events.append, run_turn=run_turn or fake_turn())
+
+    def types(self):
+        return [e["type"] for e in self.events]
+
+    def test_a_typed_turn_streams_then_ends(self):
+        core = self.make()
+        self.assertTrue(core.handle("text", "hello"))
+        texts = "".join(e["text"] for e in self.events if e["type"] == "text")
+        self.assertEqual(texts, "Hi, Palmtree.")
+        end = [e for e in self.events if e["type"] == "reply_end"][0]
+        self.assertEqual((end["text"], end["streamed"]), ("Hi, Palmtree.", True))
+        self.assertEqual(len(core.history), 2)
+        ## Typed messages are drawn by the page itself; a spoken one is sent so it shows
+        self.assertNotIn("user", self.types())
+        core.handle("voice", "hello again")
+        self.assertIn({"type": "user", "text": "hello again", "mode": "voice"}, self.events)
+
+    def test_a_failed_turn_is_undone_and_shown(self):
+        def boom(text, history, on_text=None, input_mode="text"):
+            history.append({"role": "user", "content": text})
+            raise RuntimeError("server down")
+        core = self.make(boom)
+        core.history = [{"role": "system", "content": "s"}]
+        core.handle("text", "hello")
+        self.assertEqual(core.history, [{"role": "system", "content": "s"}])
+        end = [e for e in self.events if e["type"] == "reply_end"][0]
+        self.assertIn("server down", end["error"])
+
+    def test_clear_quit_and_empty(self):
+        core = self.make()
+        core.history = [{"role": "system", "content": "s"}]
+        self.assertTrue(core.handle("text", "Clear."))
+        self.assertEqual(core.history, [])
+        self.assertIn("cleared", self.types())
+        self.assertTrue(core.handle("text", ""))
+        self.assertNotIn("reply_start", self.types())
+        self.assertFalse(core.handle("text", "quit"))
+        self.assertFalse(core.handle("eof", ""))
+
+    def test_agent_events_become_state_and_tool_chips(self):
+        core = self.make()
+        core.on_agent_event("tool", name="read_file")
+        core.on_agent_event("tool_done", name="read_file", ok=True, ms=12)
+        self.assertIn({"type": "state", "state": "tool", "detail": "read file"}, self.events)
+        self.assertIn({"type": "tool_done", "name": "read_file", "ok": True, "ms": 12}, self.events)
+
+
+class ApprovalTest(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.core = window.Core(self.events.append, run_turn=fake_turn())
+        self.result = {}
+
+    def ask(self):
+        t = threading.Thread(target=lambda: self.result.update(yes=self.core.approve("edit a.py", "Replace:\nx\n\nWith:\ny")))
+        t.start()
+        for _ in range(100):
+            shown = [e for e in self.events if e["type"] == "approval"]
+            if shown:
+                return t, shown[0]["id"]
+            time.sleep(0.01)
+        self.fail("no approval shown")
+
+    def test_a_click_answers_it(self):
+        t, approval_id = self.ask()
+        self.assertTrue(self.core.answer(approval_id, True))
+        t.join(2)
+        self.assertTrue(self.result["yes"])
+        self.assertIn({"type": "approval_done", "id": approval_id, "yes": True}, self.events)
+        self.assertFalse(self.core.answer(approval_id, True))   ## Already answered
+
+    def test_saying_yes_doesnt_approve(self):
+        t, approval_id = self.ask()
+        ## A spoken "yes" is only ever a new message: it can't reach the waiting change
+        self.core.inputs.put(("voice", "yes"))
+        time.sleep(0.3)
+        self.assertTrue(t.is_alive())
+        self.assertFalse(self.core.answer("not-the-id", True))
+        self.assertTrue(t.is_alive())
+        self.core.answer(approval_id, False)
+        t.join(2)
+        self.assertFalse(self.result["yes"])
+
+    def test_closing_the_window_says_no(self):
+        t, _ = self.ask()
+        self.core.stopping.set()
+        t.join(2)
+        self.assertFalse(self.result["yes"])
+
+
+class MemoryTest(unittest.TestCase):
+    def test_sections_and_forget(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "memory.md"
+            import memory_store
+            memory_store.load(path)
+            memory_store.remember(path, "The user's name is Palmtree", "Facts")
+            memory_store.remember(path, "Likes short answers", "Preferences")
+            core = window.Core(lambda e: None, run_turn=fake_turn())
+            with mock.patch.object(core.agent, "MEMORY_FILE", path):
+                m = core.memory()
+                by = {s["name"]: s["items"] for s in m["sections"]}
+                self.assertEqual(by["Facts"], ["The user's name is Palmtree"])
+                self.assertEqual(by["Preferences"], ["Likes short answers"])
+                after = core.forget("Likes short answers")
+                self.assertEqual({s["name"]: s["items"] for s in after["sections"]}["Preferences"], [])
+
+
+class JobsTest(JobBase):
+    def test_lists_open_and_skip(self):
+        core = window.Core(lambda e: None, run_turn=fake_turn(), data_dir=self.data)
+        d = core.jobs()
+        self.assertEqual([j["id"] for j in d["fill"]], ["g2", "g1", "l1"])   ## Best fit first, fillable only
+        self.assertEqual([j["id"] for j in d["yourself"]], ["w1"])
+        self.assertEqual(d["status"]["ready"], 3)
+        with mock.patch("webbrowser.open") as opened:
+            self.assertTrue(core.open_job("g2")["ok"])
+            opened.assert_called_once_with("https://job-boards.greenhouse.io/acme/jobs/5310840008")
+        self.assertFalse(core.open_job("nope")["ok"])
+        after = core.skip_job("g1")
+        self.assertTrue(after["ok"])
+        self.assertNotIn("g1", [j["id"] for j in after["fill"]])
+        self.assertEqual(next(r for r in jf.read_queue(self.data / "jobs.csv") if r["id"] == "g1")["status"], "skipped")
+
+    def test_no_job_data_is_said_plainly(self):
+        with tempfile.TemporaryDirectory() as d:
+            core = window.Core(lambda e: None, run_turn=fake_turn(), data_dir=Path(d) / "missing")
+            self.assertIn("error", core.jobs())
+
+    def test_quit_wakes_voice_input_waiter(self):
+        from types import SimpleNamespace
+        app = window.App(SimpleNamespace(speak=False, voice=False, tts=None, mic=None, speaker=None))
+        app.quit()
+        self.assertTrue(app.core.stopping.is_set())
+        self.assertEqual(app.core.inputs.get_nowait(), ("eof", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

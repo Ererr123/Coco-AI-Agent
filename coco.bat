@@ -2,6 +2,7 @@
 rem ============================================================================
 rem  Double-click to start Coco: she listens ("hey Coco") and talks, on the Windows default mic and speakers.
 rem  "coco.bat --text" for typing only, "coco.bat --speak" to hear her but type, "--mic"/"--speaker" to pick devices.
+rem  "coco.bat --window" opens her desktop window instead of this console (add --text for typing only).
 rem    1. Checks Python, Node.js (for the notes MCP server) and the Python packages,
 rem       and starts the SearXNG container for web search if Docker Desktop is running
 rem    2. Starts llama-server in its own minimized window (unless it's already running)
@@ -41,7 +42,7 @@ if not defined COCO_EXAMPLES set "COCO_EXAMPLES=all"
 rem ---- 1. Requirements ----
 where python >nul 2>nul || (echo Python was not found on PATH. Install Python 3.11+ and try again. & goto :fail)
 where npx >nul 2>nul || (echo Node.js was not found on PATH. Install it from https://nodejs.org and try again. & goto :fail)
-python -c "import openai, mcp" >nul 2>nul
+python -c "import openai, mcp, webview" >nul 2>nul
 if errorlevel 1 (
     echo Installing Python requirements...
     python -m pip install -r src\loop\requirements.txt || goto :fail

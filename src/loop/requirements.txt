@@ -4,3 +4,7 @@ mcp==2.3.0
 google-auth==2.62.1
 google-auth-oauthlib==1.5.0
 requests>=2.32
+# Her window (window.py, coco.bat --window)
+pywebview>=6.2
+# The desktop app: taskbar identity and its Start Menu shortcut (desktop_app.py)
+pywin32>=306

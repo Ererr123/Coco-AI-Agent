@@ -1,0 +1,521 @@
+"""Coco's window (phase 10, B1): the agent in a desktop window instead of the console.
+
+    coco.bat --window              voice on, in her window
+    coco.bat --window --text       typing only
+
+The page (ui/index.html) is drawn with web tech inside a native window (pywebview, Edge WebView2). Python runs the
+agent exactly as the console does; this file moves input and events between the two. Minimizing the window turns
+her into a desktop mascot (ui/mascot.html); clicking her brings the window back.
+
+Core holds the logic and knows nothing about windows, so it's tested without one (tests/test_window.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import threading
+import time
+import uuid
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+LOOP = Path(__file__).resolve().parent
+UI = LOOP / "ui"
+TEXT_BATCH_S = 0.05      ## Streamed text reaches the page in batches this often, not one call per token
+SPEAKING_POLL_S = 0.2    ## How often her voice is checked for speaking / quiet
+
+
+class Core:
+    """Input in, events out. push(event: dict) sends one event to the page (both windows)."""
+
+    def __init__(self, push, run_turn=None, voice=None, data_dir: Path | None = None):
+        import agent
+        self.agent = agent
+        self.push = push
+        self.run_turn = run_turn or agent.run_agent
+        self.voice = voice
+        self.inputs = voice.inputs if voice else queue.Queue()   ## ("text" | "voice" | "eof", text)
+        self.history: list[dict] = []
+        self.muted = False
+        self.data_dir = data_dir
+        self._approvals: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self.stopping = threading.Event()
+
+    ## ---------- from the page ----------
+    def submit(self, text: str) -> None:
+        self.inputs.put(("text", (text or "").strip()))
+
+    def answer(self, approval_id: str, yes: bool) -> bool:
+        """Your click (or typed y/n) on a change she wants to make. Never reached by voice."""
+        with self._lock:
+            pending = self._approvals.get(approval_id)
+        if not pending:
+            return False
+        pending["yes"] = bool(yes)
+        pending["done"].set()
+        return True
+
+    ## ---------- for the agent ----------
+    def approve(self, kind: str, details: str) -> bool:
+        """code_worker.approve: shows the change in the chat and waits for your click. Closing the window says no."""
+        approval_id = uuid.uuid4().hex[:12]
+        pending = {"done": threading.Event(), "yes": False}
+        with self._lock:
+            self._approvals[approval_id] = pending
+        self.push({"type": "approval", "id": approval_id, "kind": kind, "details": details})
+        self.state("waiting", "1 change to approve")
+        while not pending["done"].wait(0.25):
+            if self.stopping.is_set():
+                break
+        with self._lock:
+            self._approvals.pop(approval_id, None)
+        self.push({"type": "approval_done", "id": approval_id, "yes": pending["yes"]})
+        self.activity("You " + ("approved" if pending["yes"] else "said no to") + f" a change ({kind})")
+        self.state("thinking")
+        return pending["yes"]
+
+    def on_agent_event(self, kind: str, **data) -> None:
+        """agent.on_event: what she's doing, for the status line and the Activity panel."""
+        if kind == "thinking":
+            self.state("thinking")
+        elif kind == "tool":
+            name = data.get("name", "")
+            self.state("tool", name.replace("_", " "))
+            self.push({"type": "tool", "name": name})
+        elif kind == "tool_done":
+            name, ok = data.get("name", ""), data.get("ok", True)
+            self.push({"type": "tool_done", "name": name, "ok": ok, "ms": data.get("ms")})
+            self.activity(f"{name.replace('_', ' ')}" + ("" if ok else " (failed)"), f"{data.get('ms', 0)} ms")
+
+    ## ---------- events ----------
+    def state(self, state: str, detail: str = "") -> None:
+        self.push({"type": "state", "state": state, "detail": detail})
+
+    def activity(self, what: str, detail: str = "") -> None:
+        self.push({"type": "activity", "time": datetime.now().strftime("%H:%M:%S"), "what": what, "detail": detail})
+
+    def idle_state(self) -> None:
+        listener = self.voice.listener if self.voice else None
+        if listener and listener.listening:
+            ## In a conversation she hears everything; otherwise she's only waiting for "hey Coco"
+            self.state("listening", "" if listener.conversation else "wake")
+        else:
+            self.state("idle")
+
+    ## ---------- the conversation ----------
+    def next_input(self) -> tuple[str, str]:
+        if self.voice:
+            return self.voice.next_input("")   ## Handles "Coco, listen" / "don't listen" itself
+        while not self.stopping.is_set():
+            try:
+                return self.inputs.get(timeout=0.25)
+            except queue.Empty:
+                continue
+        return "eof", ""
+
+    def handle(self, mode: str, text: str) -> bool:
+        """One input. False when it's time to stop."""
+        if mode == "eof":
+            return False
+        command = text.lower().strip(" .!?")
+        if command in ("quit", "exit"):
+            return False
+        if command == "clear":
+            self.history = []
+            self.push({"type": "cleared"})
+            self.activity("Conversation cleared", "memory kept")
+            return True
+        if not text:
+            return True
+        if mode == "voice":
+            self.push({"type": "user", "text": text, "mode": "voice"})
+        self.activity("Heard you" if mode == "voice" else "You typed", text[:120])
+        self.turn(text, mode)
+        return True
+
+    def turn(self, text: str, mode: str) -> None:
+        voice = self.voice
+        if voice:
+            voice.stop_speaking()   ## You've moved on: don't finish reading the last reply over the new one
+        self.state("thinking")
+        self.push({"type": "reply_start"})
+        streamed = []
+
+        def on_text(piece: str) -> None:
+            streamed.append(piece)
+            self.push({"type": "text", "text": piece})
+            if voice and not self.muted:
+                voice.on_text(piece)
+
+        start = len(self.history)
+        try:
+            response = self.run_turn(text, self.history, on_text=on_text, input_mode=mode)
+            if voice and not self.muted:
+                voice.end_reply(response, streamed=bool(streamed))
+            self.push({"type": "reply_end", "text": response, "streamed": bool(streamed)})
+        except Exception as e:
+            ## Undo the half-finished turn, as the console does: a dangling tool call breaks every later request
+            del self.history[start:]
+            if voice:
+                voice.stop_speaking()
+            self.push({"type": "reply_end", "text": None, "error": f"{type(e).__name__}: {e}"})
+        self.idle_state()
+
+    def loop(self) -> None:
+        while not self.stopping.is_set():
+            mode, text = self.next_input()
+            if not self.handle(mode, text):
+                break
+        self.stopping.set()
+
+    ## ---------- panels ----------
+    def memory(self) -> dict:
+        import memory_store
+        path = self.agent.MEMORY_FILE
+        sections: dict[str, list[str]] = {s: [] for s in memory_store.MEMORY_SECTIONS}
+        if path.exists():
+            for section, fact in memory_store.by_section(path):
+                sections.setdefault(section, []).append(fact)
+        return {"sections": [{"name": k, "items": v} for k, v in sections.items()]}
+
+    def forget(self, fact: str) -> dict:
+        import memory_store
+        result = memory_store.forget(self.agent.MEMORY_FILE, fact)
+        self.activity("You made her forget", fact[:120])
+        return {"result": result, **self.memory()}
+
+    def _desk(self):
+        import job_apply_server
+        import job_finder as jf
+        return job_apply_server.Desk(self.data_dir or jf.DATA)
+
+    def jobs(self) -> dict:
+        import job_finder as jf
+        try:
+            desk = self._desk()
+            queue_rows, log = desk.queue(), desk.log()
+            status, nxt = desk.status(), desk.next_job()
+        except Exception as e:   ## No job_data yet: the panel says so
+            return {"error": f"{type(e).__name__}: {e}"}
+        def row(r):
+            return {k: r.get(k, "") for k in ("id", "company", "title", "fit", "ats", "resume", "locations", "url", "note")}
+        ready = [r for r in queue_rows if r["status"] == "ready"]
+        ready.sort(key=lambda r: -int(r.get("fit") or 0))
+        return {"status": status, "wait": nxt.get("wait"),
+                "fill": [row(r) for r in ready if r["ats"] in jf.FILLABLE],
+                "yourself": [row(r) for r in ready if r["ats"] not in jf.FILLABLE],
+                "sent": [{k: r.get(k, "") for k in ("time", "company", "title", "fit")} for r in reversed(log)][:20]}
+
+    def open_job(self, job_id: str) -> dict:
+        """Opens the posting in your default browser, where the Chrome extension fills it. You press Submit."""
+        desk = self._desk()
+        row = next((r for r in desk.queue() if r["id"] == job_id), None)
+        if not row:
+            return {"ok": False}
+        webbrowser.open(row["url"])
+        self.activity("Opened a job", f"{row['company']}: {row['title']}")
+        return {"ok": True}
+
+    def skip_job(self, job_id: str, reason: str = "skipped in the window") -> dict:
+        desk = self._desk()
+        row = next((r for r in desk.queue() if r["id"] == job_id), None)
+        if not row:
+            return {"ok": False}
+        return {"ok": desk.skip(row["url"], reason).get("skipped", False), **self.jobs()}
+
+
+class Api:
+    """What the page can call: window.pywebview.api.<name>(...). Underscored attributes stay hidden from it."""
+
+    def __init__(self, app: "App"):
+        self._app = app
+
+    def hello(self):
+        return self._app.hello()
+
+    def send(self, text):
+        self._app.core.submit(text)
+        return True
+
+    def answer(self, approval_id, yes):
+        return self._app.core.answer(approval_id, yes)
+
+    def stop_talking(self):
+        if self._app.core.voice:
+            self._app.core.voice.stop_speaking()
+        return True
+
+    def set_listening(self, on):
+        voice = self._app.core.voice
+        if voice and voice.listener:
+            voice._switch(bool(on))
+        return self._app.voice_info()
+
+    def talk_now(self):
+        voice = self._app.core.voice
+        if voice and voice.listener:
+            voice.listener.listen_now()
+            self._app.core.state("listening", "talk now")
+        return True
+
+    def set_muted(self, muted):
+        self._app.core.muted = bool(muted)
+        if muted and self._app.core.voice:
+            self._app.core.voice.stop_speaking()
+        return self._app.voice_info()
+
+    def memory(self):
+        return self._app.core.memory()
+
+    def forget(self, fact):
+        return self._app.core.forget(fact)
+
+    def jobs(self):
+        return self._app.core.jobs()
+
+    def open_job(self, job_id):
+        return self._app.core.open_job(job_id)
+
+    def skip_job(self, job_id):
+        return self._app.core.skip_job(job_id)
+
+    def to_window(self):
+        self._app.to_window()
+        return True
+
+
+class App:
+    def __init__(self, args, prepare=None, identify=None, icon: str | None = None):
+        self.args = args
+        ## From desktop_app.py: prepare(say) starts what she needs first (llama-server), identify(hwnd) gives the
+        ## window its taskbar identity, icon is its .ico. None when started from the console (coco.bat --window).
+        self.prepare, self.identify, self.icon = prepare, identify, icon
+        self.windows = []
+        self.outbox: queue.Queue = queue.Queue()
+        self.page_ready = threading.Event()
+        self.mascot_mode = False
+        self.mascot = None      ## Made the first time you minimize (see _make_mascot)
+        self._mascot_size = (260, 460)
+        self.problems: list[str] = []
+        self.voice_problem = None
+        self.core = Core(self.post)   ## Voice joins once it's loaded (_load_voice), so the window opens at once
+
+    def _load_voice(self) -> None:
+        args = self.args
+        if not (args.speak or args.voice):
+            return
+        self.core.state("starting", "loading her voice")
+        try:
+            from speech.session import VoiceSession
+            voice = VoiceSession(listen=args.voice, tts=args.tts, mic=args.mic, speaker=args.speaker,
+                                 agent_name="Coco", keyboard=False)
+        except Exception as e:   ## No sound device, a missing package...: she still works by typing
+            self.voice_problem = f"Voice is off: {type(e).__name__}: {e}"
+            self.post({"type": "voice", **self.voice_info()})
+            return
+        voice.inputs = self.core.inputs   ## What you type in the window and what she hears: one queue
+        voice.on_status = lambda text: self.post({"type": "voice_status", "text": text})
+        voice.on_heard = lambda text: None   ## Shown by Core.handle, with the turn
+        self.core.voice = voice
+        self.post({"type": "voice", **self.voice_info()})
+        threading.Thread(target=self._speaking_watch, daemon=True).start()
+
+    ## ---------- events to the page ----------
+    def post(self, event: dict) -> None:
+        self.outbox.put(event)
+
+    def _sender(self) -> None:
+        """Sends queued events in batches: consecutive text pieces are joined, so a reply is a few calls, not
+        one per token."""
+        self.page_ready.wait()
+        while not self.core.stopping.is_set():
+            try:
+                first = self.outbox.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            batch = [first]
+            time.sleep(TEXT_BATCH_S)
+            while True:
+                try:
+                    batch.append(self.outbox.get_nowait())
+                except queue.Empty:
+                    break
+            merged = []
+            for ev in batch:
+                if ev["type"] == "text" and merged and merged[-1]["type"] == "text":
+                    merged[-1] = {"type": "text", "text": merged[-1]["text"] + ev["text"]}
+                else:
+                    merged.append(ev)
+            script = f"window.coco && coco.receive({json.dumps(merged)})"
+            for w in list(self.windows):
+                if not w.events.loaded.is_set():
+                    continue   ## Not loaded yet: evaluate_js would wait for it; it asks hello() for the state anyway
+                try:
+                    w.evaluate_js(script)
+                except Exception:
+                    pass   ## A window that's closing
+
+    def _speaking_watch(self) -> None:
+        voice, was = self.core.voice, False
+        while voice and not self.core.stopping.is_set():
+            now = not voice.speaker.idle.is_set()
+            if now != was:
+                was = now
+                if now:
+                    self.core.state("speaking")
+                else:
+                    self.core.idle_state()
+            time.sleep(SPEAKING_POLL_S)
+
+    def voice_info(self) -> dict:
+        voice = self.core.voice
+        listener = voice.listener if voice else None
+        return {"voice": bool(voice), "can_listen": bool(listener),
+                "listening": bool(listener and listener.listening and listener.conversation),
+                "muted": self.core.muted, "problem": self.voice_problem or (voice.mic_problem if voice else None)}
+
+    def hello(self) -> dict:
+        self.page_ready.set()
+        return {"name": "Coco", "voice": self.voice_info(), "problems": self.problems}
+
+    ## ---------- startup ----------
+    def _start_agent(self) -> None:
+        import agent
+        import code_worker
+        agent.on_event = self.core.on_agent_event
+        code_worker.approve = self.core.approve
+        try:
+            if self.prepare:
+                self.prepare(lambda detail: self.core.state("starting", detail))
+            self._load_voice()
+            self.core.state("starting", "starting her tools")
+            self.problems = agent.start_tools()
+            if not agent.tools_schema():
+                self.post({"type": "problem", "text": "No tools are available, so she can't run. See docs/mcp-setup.md."})
+                return
+            for problem in self.problems:
+                if "'gmail'" in problem:   ## The usual cause, as the console says it
+                    problem += (" Usually the Google sign-in expired (every 7 days while the app is in Testing): "
+                                "run  python src\\loop\\servers\\gmail_server.py --authorize")
+                self.post({"type": "problem", "text": problem})
+            self.core.state("starting", "warming up")
+            problem = agent.check_tools_reach_model()   ## Also preloads the prompt into the server's cache
+            if problem:
+                self.post({"type": "problem", "text": problem})
+        except Exception as e:
+            self.post({"type": "problem", "text": f"Startup failed: {type(e).__name__}: {e}"})
+            return
+        self.core.activity("Ready", agent.server_model())
+        self.core.idle_state()
+        self.core.loop()
+        self.quit()
+
+    ## ---------- windows ----------
+    def _make_mascot(self) -> None:
+        """pywebview shows a transparent window whenever its page starts loading, even one made with hidden=True
+        (edgechromium.on_navigation_start), so a mascot made at startup sat on the desktop all the time. She's made
+        when first needed instead, and kept hidden on any reload while the window is up."""
+        import webview
+        mw, mh = self._mascot_size
+        screen = webview.screens[0] if webview.screens else None
+        x = (screen.width - mw - 24) if screen else 1200
+        y = (screen.height - mh - 56) if screen else 500   ## Above the taskbar
+        self.mascot = webview.create_window(
+            "Coco (mascot)", url=str(UI / "mascot.html"), js_api=self._api, width=mw, height=mh, x=x, y=y,
+            frameless=True, transparent=True, on_top=True, easy_drag=False, focus=False)
+        self.mascot.events.loaded += self._mascot_loaded
+        self.mascot.events.closed += self.quit
+        self.windows.append(self.mascot)
+
+    def _mascot_loaded(self) -> None:
+        if not self.mascot_mode:
+            self.mascot.hide()
+
+    def to_mascot(self) -> None:
+        if self.mascot_mode:
+            return
+        self.mascot_mode = True
+        self.main.hide()
+        if self.mascot is None:
+            self._make_mascot()
+        else:
+            self.mascot.show()
+
+    def to_window(self) -> None:
+        if not self.mascot_mode:
+            return
+        self.mascot_mode = False
+        if self.mascot is not None:
+            self.mascot.hide()
+        self.main.show()
+        self.main.restore()
+
+    def quit(self) -> None:
+        if self.core.stopping.is_set() and not self.windows:
+            return
+        self.core.stopping.set()
+        self.core.inputs.put(("eof", ""))
+        for w in list(self.windows):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self.windows = []
+
+    def _dark_title_bar(self) -> None:
+        """Windows 11: a dark espresso caption that matches the page (DwmSetWindowAttribute). Harmless elsewhere."""
+        try:
+            import ctypes
+            hwnd = int(self.main.native.Handle.ToInt64())
+            if self.identify:
+                self.identify(hwnd)
+            dwm = ctypes.windll.dwmapi
+            def attr(n, value):
+                v = ctypes.c_int(value)
+                dwm.DwmSetWindowAttribute(hwnd, n, ctypes.byref(v), ctypes.sizeof(v))
+            attr(20, 1)            ## Immersive dark mode
+            attr(35, 0x000D1117)   ## Caption colour, COLORREF 0x00BBGGRR: #17110d
+            attr(36, 0x00D1E4F1)   ## Caption text: #f1e4d1
+            attr(34, 0x00212C3A)   ## Border: #3a2c21
+        except Exception:
+            pass
+
+    def run(self) -> None:
+        import webview
+        self._api = api = Api(self)
+        self.main = webview.create_window(
+            "Coco", url=str(UI / "index.html"), js_api=api, width=1120, height=720, min_size=(860, 560),
+            background_color="#17110d", text_select=True)
+        self.windows = [self.main]
+        self.main.events.minimized += lambda: self.to_mascot()
+        self.main.events.shown += self._dark_title_bar
+        self.main.events.closed += self.quit
+        threading.Thread(target=self._sender, daemon=True).start()
+        self._agent_thread = threading.Thread(target=self._start_agent, daemon=True)
+        self._agent_thread.start()
+        webview.start(debug=os.environ.get("COCO_WINDOW_DEBUG") == "1",   ## 1: right-click > Inspect
+                      icon=self.icon or str(UI / "coco.ico"))
+
+
+def main(args, prepare=None, identify=None, icon=None) -> int:
+    try:
+        import webview  # noqa: F401
+    except ImportError:
+        print("Her window needs pywebview: python -m pip install -r src\\loop\\requirements.txt")
+        return 1
+    import agent
+    app = App(args, prepare=prepare, identify=identify, icon=icon)
+    try:
+        app.run()
+    finally:
+        app.core.stopping.set()
+        app.core.inputs.put(("eof", ""))
+        if getattr(app, "_agent_thread", None):
+            app._agent_thread.join(timeout=2)
+        agent.stop_tools()
+        if app.core.voice:
+            app.core.voice.close()
+    return 0

@@ -339,6 +339,19 @@ def write_log(record: dict) -> None:
     except Exception as e:
         print(f"[warning: could not write log: {e}]")
 
+## Who's told what she's doing (the window: "thinking", "tool" with its name, "tool_done"). None in the console.
+## Called on the agent's thread; a hook that fails never breaks a turn.
+on_event = None
+
+
+def notify(kind: str, **data) -> None:
+    if on_event is not None:
+        try:
+            on_event(kind, **data)
+        except Exception:
+            pass
+
+
 def run_agent(user_input: str, history: list[dict], on_text=None, input_mode: str = "text") -> str:
     ## Run one user turn and return the agent's reply. The full trace is logged.
     ## on_text(piece) receives the reply as it's written (streaming); None waits for the whole reply.
@@ -888,6 +901,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                 if now:
                     nudge = nudge + [{"role": "user", "content": now}]
         ## Call the local LLM model with the whole conversation (system prompt first).
+        notify("thinking")
         try:
             reply = call_model(messages + nudge, tools, None if holding else emit)
         except InvalidToolCall:
@@ -1047,6 +1061,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
             tool_name = tool_call["name"]
             tool_args = tool_call["arguments"]
             t0 = time.perf_counter()
+            notify("tool", name=tool_name)
             ## Loop guard: evals showed the model retrying an identical failing call until MAX_STEPS.
             call_key = (tool_name, tool_args)
             repeated = call_key in seen_calls
@@ -1137,6 +1152,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                 "ms": round((time.perf_counter() - t0) * 1000),
                 **({"worker": worker} if worker else {}),
             })
+            notify("tool_done", name=tool_name, ok=ok, ms=record["tool_calls"][-1]["ms"])
             history.append({
                 "role": "tool",
                 "tool_call_id": tool_call["id"],
@@ -1157,10 +1173,14 @@ def parse_args(argv=None):
     ap.add_argument("--tts", default=None, help="Voice: pocket, kokoro or kokoro:<voice> (default: Coco's own voice if installed, else Kokoro)")
     ap.add_argument("--mic", default=None, help="Microphone, by part of its name (default: the Windows default)")
     ap.add_argument("--speaker", default=None, help="Output device, by part of its name (default: the Windows default)")
+    ap.add_argument("--window", action="store_true", help="Her desktop window instead of this console (phase 10)")
     return ap.parse_args(argv)
 
 def main():
     args = parse_args()
+    if args.window:
+        import window   ## Only imported when used: the console needs no GUI packages
+        return window.main(args)
     voice = None
     if args.speak or args.voice:
         print("Loading voice models...")

@@ -43,8 +43,11 @@ def listen_switch(text: str) -> bool | None:
 
 
 class VoiceSession:
+    keyboard = True                 ## Defaults here too, for sessions built without __init__ (tests)
+    on_status = on_heard = None
+
     def __init__(self, listen: bool, tts: str | None = None, mic: str | None = None,
-                 speaker: str | None = None, agent_name: str = "Coco"):
+                 speaker: str | None = None, agent_name: str = "Coco", keyboard: bool = True):
         from .speaker import Speaker
         from .tts import load_tts
         self.agent_name = agent_name
@@ -55,6 +58,11 @@ class VoiceSession:
         self._chunker_lock = threading.Lock()
         self._reply_cancelled = False
         self.keyboard_waiting = False
+        ## keyboard=False: her window feeds typed lines into self.inputs, so nothing reads the console
+        self.keyboard = keyboard
+        ## The window shows these instead of printing them (None: print, as in the console)
+        self.on_status = None   ## (text) a line about listening, the mic, ...
+        self.on_heard = None    ## (text) what she heard you say
         self.mic = self.listener = None
         self.mic_problem = None
         self.quiet_from = 0.0      ## When the mic may be listened to again after she talked
@@ -97,7 +105,7 @@ class VoiceSession:
         "Coco, listen" / "Coco, don't listen" (typed or said) are handled here and never reach the agent."""
         while True:
             ## Inside the loop: a line handled here (Enter-to-talk, the listen switch) needs a new reader
-            if not self.keyboard_waiting:
+            if self.keyboard and not self.keyboard_waiting:
                 self.keyboard_waiting = True
                 threading.Thread(target=self._read_keyboard, args=(prompt,), daemon=True).start()
             try:
@@ -153,7 +161,10 @@ class VoiceSession:
             print(prompt, end="", flush=True)
 
     def _heard(self, text: str) -> None:
-        print(f"\rYou (voice): {text}")
+        if self.on_heard:
+            self.on_heard(text)
+        else:
+            print(f"\rYou (voice): {text}")
         self.inputs.put(("voice", text))
 
     def _busy(self) -> bool:
@@ -214,7 +225,10 @@ class VoiceSession:
                      f"from another device, check that app is connected. {hint} You can still type.")
 
     def _status(self, text: str) -> None:
-        print(f"\r[{text}]")
+        if self.on_status:
+            self.on_status(text)
+        else:
+            print(f"\r[{text}]")
 
     ## ---- output ----
     def on_text(self, piece: str) -> None:
