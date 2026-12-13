@@ -20,6 +20,13 @@
       "keywords": ["screen", "screenshot", "monitor", "window", "windows", "dialog", "popup", "pop-up"],
       "patterns": ["\\b(?:look(?:ing)? at|see|read|check out)\\s+(?:this|that|it|here)\\b", "\\bwhat am i (?:looking at|seeing)\\b"]
     },
+    "workspace": {
+      "description": "the user's own code projects on this PC: list, search and read their files",
+      "servers": ["workspace"],
+      "keywords": ["workspace", "workspaces", "codebase", "my code", "my project", "the project", "this project",
+                   "source code", "source file", "source files"],
+      "_keywords": "Add your workspace names as keywords in mcp_servers.local.json. No file-name pattern: notes can be .py or .md files too (notes/ has calculator.py), and both read tools at once would compete."
+    },
     "coding": {
       "description": "programming help: library documentation, Stack Overflow answers, and how open-source projects work",
       "servers": ["deepwiki", "context7", "stackoverflow"],
@@ -269,6 +276,69 @@
           "description": "Search Stack Overflow for a programming error message or coding problem. Returns question ids, titles, scores and whether they have an accepted answer. Then read the best one with read_stackoverflow_answers."
         },
         "read_stackoverflow_answers": {}
+      }
+    },
+    "workspace": {
+      "description": "Coco's own workspace server (code_server.py, phase 10): read, search and change code in the project folders you allow, nothing else. Coco never gets these tools herself: she asks the coding worker (ask_about_code to read, code_task to change), which asks your OK before each edit, new file and command that isn't read-only, and saves a checkpoint (a coco/<task> branch) first. Changes need the workspace to be a git repository. Off by default: enable it in mcp_servers.local.json and give it your workspaces there, e.g. \"args\": [\"{here}/servers/code_server.py\", \"--workspace\", \"shoplist=C:/code/shoplist\"].",
+      "enabled": false,
+      "command": "{python}",
+      "args": ["{here}/servers/code_server.py"],
+      "log_payloads": true,
+      "untrusted_content": true,
+      "timeout": 660,
+      "_timeout": "run_command may take up to 600 s (a slow test suite)",
+      "tools": {
+        "list_files": {
+          "arg_descriptions": {
+            "pattern": "Optional: a glob like '*.py' or 'src/**/*.ts', or a folder like 'tests'. Empty lists everything.",
+            "workspace": "Which project. Leave empty when the user has only one."
+          }
+        },
+        "search_code": {
+          "arg_descriptions": {
+            "pattern": "A word or regular expression, e.g. 'def parse_due' or 'TODO'. All lowercase searches in any case.",
+            "path": "Optional: only files matching this glob or under this folder.",
+            "workspace": "Which project. Leave empty when the user has only one."
+          }
+        },
+        "read_code": {
+          "arg_descriptions": {
+            "path": "The file's path inside the project, as list_files or search_code showed it, e.g. 'shoplist/dates.py'.",
+            "start_line": "Where to start; only to read on in a long file.",
+            "workspace": "Which project. Leave empty when the user has only one."
+          }
+        },
+        "evaluate": {
+          "arg_descriptions": {
+            "expression": "A Python expression of literal values and operators, with the values filled in, e.g. '(3 - 1) % 7 or 7'."
+          }
+        },
+        "edit_code": {
+          "arg_descriptions": {
+            "path": "The file's path inside the project, as read_code showed it.",
+            "old_text": "The exact text to replace, copied from read_code without the line numbers; must occur once in the file.",
+            "new_text": "The text to put in its place.",
+            "workspace": "Which project. Leave empty when the user has only one."
+          }
+        },
+        "write_code": {
+          "arg_descriptions": {
+            "path": "The new file's path inside the project, e.g. 'tests/test_json.py'.",
+            "content": "The whole content of the new file.",
+            "workspace": "Which project. Leave empty when the user has only one."
+          }
+        },
+        "run_command": {
+          "arg_descriptions": {
+            "command": "The command, run in the project folder, e.g. 'python -m unittest discover tests'.",
+            "workspace": "Which project. Leave empty when the user has only one.",
+            "timeout_s": "Seconds before it's stopped; default 120, at most 600."
+          }
+        },
+        "start_task": {},
+        "undo_task": {},
+        "task_changes": {},
+        "check_command": {}
       }
     }
   }

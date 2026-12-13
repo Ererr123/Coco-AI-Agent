@@ -382,6 +382,50 @@ class Helpers(unittest.TestCase):
         self.assertFalse(unsure("Never mind.", 0.97))
         self.assertFalse(unsure("Search for an email from Palmtree Laffer.", 0.89))
 
+    def test_code_fence_without_trailing_newline_keeps_text(self):
+        from speech.speakable import SpeechChunker
+        c = SpeechChunker()
+        out = c.feed("```python\nx = 1\n``` All done.")
+        out += c.flush()
+        self.assertEqual(out, ["I've put the code on screen.", "All done."])
+
+
+class TypedApproval(unittest.TestCase):
+    """Approving a code change in voice mode: the answer comes through the session's own keyboard queue."""
+    def session(self, *items):
+        import io
+        import queue
+        from contextlib import redirect_stdout
+        from speech.session import VoiceSession
+        s = object.__new__(VoiceSession)       ## No audio devices: only the input queue is used
+        s.inputs, s.keyboard_waiting = queue.Queue(), True   ## Its keyboard reader is already waiting
+        for item in items:
+            s.inputs.put(item)
+        self.out = io.StringIO()
+        self.quiet = redirect_stdout(self.out)
+        return s
+
+    def ask(self, s):
+        with self.quiet:
+            return s.ask_typed("Allow? [y/N] ")
+
+    def test_typed_yes_and_no(self):
+        self.assertTrue(self.ask(self.session(("text", "y"))))
+        self.assertTrue(self.ask(self.session(("text", " YES "))))
+        self.assertFalse(self.ask(self.session(("text", "n"))))
+        self.assertFalse(self.ask(self.session(("text", ""))))
+
+    def test_spoken_yes_doesnt_count(self):
+        s = self.session(("voice", "yes"), ("text", "n"))
+        self.assertFalse(self.ask(s))
+        self.assertIn("only approved by typing", self.out.getvalue())
+        self.assertTrue(s.inputs.empty())      ## The spoken "yes" isn't left over as a message to Coco
+
+    def test_quitting_is_no_and_still_quits(self):
+        s = self.session(("eof", ""))
+        self.assertFalse(self.ask(s))
+        self.assertEqual(s.inputs.get_nowait(), ("eof", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

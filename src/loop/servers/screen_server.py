@@ -268,7 +268,7 @@ class Desktop:
         except ImportError:
             raise ToolError(f"Can't take a screenshot: mss is not installed. {INSTALL_HINT}")
         with mss.mss() as sct:
-            monitors = sct.monitors[1:]
+            monitors = sct.monitors[1:] or sct.monitors[:1]
             if window:
                 cx, cy = (window.rect[0] + window.rect[2]) // 2, (window.rect[1] + window.rect[3]) // 2
                 for m in monitors:
@@ -414,7 +414,8 @@ class VisionWorker:
                 "--port", str(self.port), "--host", "127.0.0.1", "-fa", "off",
                 "--image-max-tokens", str(VISION_IMAGE_MAX_TOKENS)] + (
                 ## CPU only by default: any VRAM it took pushed Coco's model out of the 8 GB and halved her speed
-                ## for as long as it ran (speed_bench: 128 s vs 65 s). COCO_VISION_GPU=1 lets it use the GPU.
+                ## for as long as it ran (speed_bench: 128 s vs 65 s). Even the image encoder alone spilled her into
+                ## shared memory (+0.6 GB) to save ~3 s a look. COCO_VISION_GPU=1 lets it use the GPU.
                 [] if os.environ.get("COCO_VISION_GPU") == "1" else ["-ngl", "0", "--no-mmproj-offload"])
 
     def _healthy(self) -> bool:
@@ -445,6 +446,8 @@ class VisionWorker:
                                      stdin=subprocess.DEVNULL, creationflags=0x08000000)   ## CREATE_NO_WINDOW
         if log:
             log.close()   ## The child has its own handle
+        if self.job:
+            ctypes.windll.kernel32.CloseHandle(self.job)
         self.job = _tie_to_this_process(int(self.proc._handle))
         self.started = time.monotonic()
 
@@ -476,6 +479,9 @@ class VisionWorker:
                 self.proc.kill()
         self.proc = None
         self.ready = False
+        if self.job:
+            ctypes.windll.kernel32.CloseHandle(self.job)
+            self.job = None
 
     async def _stop_when_idle(self):
         import asyncio
@@ -513,7 +519,16 @@ class VisionWorker:
         async with self.lock:
             await self._ensure_running()
             try:
-                return await asyncio.to_thread(self._post, png, question)
+                try:
+                    return await asyncio.to_thread(self._post, png, question)
+                except ToolError:
+                    ## Once (2026-12-02) it died mid-request, silently, with Coco's model also in RAM: start it
+                    ## again and retry once, instead of telling Coco the screen can't be seen
+                    if self.proc and self.proc.poll() is None:
+                        raise
+                    self.proc, self.ready = None, False
+                    await self._ensure_running()
+                    return await asyncio.to_thread(self._post, png, question)
             finally:
                 self.last_used = time.monotonic()
                 if self.idle_task is None:

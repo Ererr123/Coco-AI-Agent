@@ -27,6 +27,7 @@ from openai import OpenAI, APIConnectionError, APIError, APIStatusError, Interna
 
 import memory_store
 import exemplars
+import code_worker
 import random
 from mcp_host import MCPHost, ConfigError, load_config, load_tool_groups
 
@@ -214,24 +215,52 @@ def active_groups(history: list[dict]) -> set:
                     pass
             elif host and host.server_of(name) in group_of_server:
                 active.add(group_of_server[host.server_of(name)])
+            elif name in (code_worker.ASK_CODE, code_worker.CODE_TASK):
+                active |= {group_of_server[s] for s in code_worker.WORKER_SERVERS if s in group_of_server}
     return active & set(tool_groups)
+
+def coco_tool_names(servers: set) -> list[str]:
+    ## The tool names Coco sees for these servers: the worker's servers show up as ask_about_code (and code_task)
+    names = [t["function"]["name"] for t in host.tool_schemas(servers=set(servers) - code_worker.WORKER_SERVERS)]
+    return names + (worker_tool_names() if set(servers) & code_worker.WORKER_SERVERS else [])
+
+def worker_tool_names() -> list[str]:
+    ## code_task only when the workspace server offers the change tools (it can run read-only)
+    offered = {t["function"]["name"] for t in host.tool_schemas(servers=code_worker.WORKER_SERVERS)}
+    return [code_worker.ASK_CODE] + ([code_worker.CODE_TASK] if offered & code_worker.CHANGE_TOOLS else [])
+
+def workspace_names() -> str:
+    ## Taken from the workspace server's own tool descriptions
+    text = " ".join(t["function"].get("description", "") for t in host.tool_schemas(servers=code_worker.WORKER_SERVERS))
+    m = re.search(r"workspaces: ([^)]+)\)", text)
+    return m.group(1) if m else "the ones the user set up"
+
+def ask_code_schema() -> dict:
+    return code_worker.schema(workspace_names())
+
+def worker_schemas() -> list[dict]:
+    names = worker_tool_names()
+    return [ask_code_schema()] + ([code_worker.task_schema(workspace_names())] if code_worker.CODE_TASK in names else [])
 
 def tools_for(history: list[dict]) -> list[dict]:
     ## The tools for the next model call: ungrouped servers always, plus the active groups,
     ## plus load_tools while some groups are still unloaded. Stable order, so the prefix caches.
+    ## The workspace server's tools go to the coding worker only; Coco gets ask_about_code instead.
     if host is None:
         return []
     active = active_groups(history)
     grouped = {s for spec in tool_groups.values() for s in spec["servers"]}
     allowed = (host.running_servers() - grouped) | {s for g in active for s in tool_groups[g]["servers"]}
-    schemas = host.tool_schemas(servers=allowed)
+    schemas = host.tool_schemas(servers=allowed - code_worker.WORKER_SERVERS)
+    if allowed & code_worker.WORKER_SERVERS:
+        schemas += worker_schemas()
     inactive = [g for g in tool_groups if g not in active]
     if inactive:
         ## Name the services and tools too: asked to "use DeepWiki", the model said it had no access
         ## until the description said which group DeepWiki was in
         def offer(g):
             spec = tool_groups[g]
-            names = [t["function"]["name"] for t in host.tool_schemas(servers=set(spec["servers"]))]
+            names = coco_tool_names(set(spec["servers"]))
             return f"'{g}': {spec['description']} (services: {', '.join(spec['servers'])}; tools: {', '.join(names)})"
         schemas.append({"type": "function", "function": {
             "name": LOAD_TOOLS,
@@ -250,7 +279,7 @@ def run_load_tools(raw_args: str) -> tuple[str, bool]:
         group = None
     if group not in tool_groups:
         return f"Error: unknown tool group {group!r}. Available: {', '.join(tool_groups) or 'none'}.", False
-    names = [t["function"]["name"] for t in host.tool_schemas(servers=set(tool_groups[group]["servers"]))]
+    names = coco_tool_names(set(tool_groups[group]["servers"]))
     return f"Loaded the {group} tools: {', '.join(names)}. Use them now.", True
 
 ## Observability: every run produces a trace record, appended to logs/YYYY-MM-DD.jsonl
@@ -365,7 +394,13 @@ MINOR_RETRY_NOTE = ("(Note from the app, not the user: someone in this picture m
 ## Only plain asks to look: "what do you think of her?" may be about a coworker, and "the picture of
 ## health" isn't a picture. A miss here just means no guard; a false hit makes her look at the screen.
 ## Not "look at my..." or "look at it": "look at my shopping list" is a file, not the screen.
-LOOK_ASK = re.compile(r"\b(?:on (?:my|the) screen|my screen|look(?:ing)? at (?:this|that|these)\b(?! (?:note|file|list))|"
+## "what do you see now on the entire screen" (2026-12-02): she answered "the screen's dark, cursor blinking"
+## four times without looking. Questions about what she sees count, unless they name something else
+## ("what do you see in my notes?").
+LOOK_ASK = re.compile(r"\b(?:on (?:my|the|your) (?:(?:whole|entire|other) )?screen|(?:my|whole|entire) screen|"
+                      r"look(?:ing)? at (?:this|that|these)\b(?! (?:note|file|list))|"
+                      r"what (?:do|can) you see(?! in (?:my|the) (?:notes?|files?|list|memory|code|email))|"
+                      r"what am i (?:looking at|seeing)|"
                       r"check (?:this|that) out|(?:this|that|my) (?:pic|picture|photo|image|screenshot|window)s?)\b",
                       re.IGNORECASE)
 ## Reading the screen's text counts too: "what does this window say?" is rightly answered that way
@@ -404,8 +439,7 @@ def injected_memory(tool_args: str, asked: list[dict], this_turn: list[dict]) ->
     if not words:
         return False
     tool_text = " ".join(str(m.get("content") or "") for m in this_turn if m.get("role") == "tool").lower()
-    user_text = " ".join(str(m.get("content") or "") for m in asked if m.get("role") == "user"
-                         and not str(m.get("content") or "").startswith("(Note from the app")).lower()
+    user_text = " ".join(str(m.get("content") or "") for m in asked if _is_real_user_msg(m)).lower()
     in_tools = sum(w in tool_text for w in words) / len(words)
     in_user = sum(w in user_text for w in words) / len(words)
     return in_tools >= 0.75 and in_user < 0.5
@@ -419,7 +453,7 @@ def wants_a_look(user_input: str) -> bool:
 ## Tools that take long enough that silence feels broken (phase 4, round 2): a look is ~11 s on the CPU, GitHub
 ## up to ~30 s in a long chat (its tools load mid-conversation), the web and docs servers several seconds.
 ## Gmail starts answering in ~8 s, so it gets no line.
-SLOW_TOOLS = {"look_at_screen"}
+SLOW_TOOLS = {"look_at_screen", code_worker.ASK_CODE, code_worker.CODE_TASK}
 SLOW_SERVERS = {"github", "web", "deepwiki", "context7", "stackoverflow"}
 LOOKING_LINES = ["Let me look.", "Hang on, looking.", "One sec, looking."]
 WAITING_LINES = ["One sec.", "Give me a second.", "Hang on, checking."]
@@ -435,11 +469,17 @@ def waiting_line(tool_calls: list[dict]) -> str | None:
     return None
 
 
+def _is_real_user_msg(m: dict) -> bool:
+    if m.get("role") != "user":
+        return False
+    c = str(m.get("content") or "")
+    return not c.startswith("(Note from the app") and not c.startswith("Your last tool call was invalid JSON.")
+
+
 def last_user_index(history: list[dict]) -> int:
     """Index of the user's latest real message (app notes don't count); len(history) if there is none."""
     for i in range(len(history) - 1, -1, -1):
-        m = history[i]
-        if m.get("role") == "user" and not str(m.get("content") or "").startswith("(Note from the app"):
+        if _is_real_user_msg(history[i]):
             return i
     return len(history)
 
@@ -478,6 +518,19 @@ PROMISE = re.compile(
     r"make a note|check|look (?:into|at|for|through|it up)|take a look|remove|delete|edit)\b",
     re.IGNORECASE)  ## "I'll check the list. One second." / "I'll remove flour from it." with nothing done
 
+## "All tests pass", "tests are green", "12/12 passing": only allowed when a code task's tests really passed
+TESTS_PASS = re.compile(r"\b(?:all\s+)?(?:the\s+)?(?:\d+\s*/\s*\d+\s+)?(?:unit\s+)?tests?\b[^.!?\n]{0,40}?\b(?:pass(?:es|ed|ing)?|green|succeed\w*)\b"
+                        r"|\b\d+\s*/\s*\d+\s+pass(?:ing|ed)?\b", re.IGNORECASE)
+TESTS_NOT = re.compile(r"\b(?:not|n['’]t|never|fail\w*|didn['’]t)\b", re.IGNORECASE)
+
+def claims_tests_pass(text: str | None) -> bool:
+    return any(TESTS_PASS.search(s) and not TESTS_NOT.search(s) for s in re.split(r"(?<=[.!?])\s+", text or ""))
+
+def without_test_claims(text: str) -> str:
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    return " ".join(s for s in sentences if not claims_tests_pass(s)).strip()
+
+
 def promises_later(text: str | None) -> bool:
     return bool(PROMISE.search(text or ""))
 
@@ -507,7 +560,7 @@ def asks_to_change(text: str) -> bool:
 def file_change_wanted(history: list[dict]) -> bool:
     ## Did the user ask for a file change? In this message, in their previous one (a clarifying
     ## answer like "the shopping one"), or by saying yes to an offer ("Make one?" "sure").
-    users = [i for i, m in enumerate(history) if m["role"] == "user"]
+    users = [i for i, m in enumerate(history) if _is_real_user_msg(m)]
     if not users:
         return False
     last = str(history[users[-1]].get("content") or "")
@@ -535,7 +588,12 @@ def note_path(raw_args: str | None) -> str | None:
     except json.JSONDecodeError:
         return None
     path = args.get("path") if isinstance(args, dict) else None
-    return Path(os.path.normpath(path)).as_posix() if isinstance(path, str) and path.strip() else None
+    if not isinstance(path, str) or not path.strip():
+        return None
+    norm = Path(os.path.normpath(path))
+    if norm.is_absolute() or ".." in norm.parts:
+        return None
+    return norm.as_posix()
 
 def unasked_new_file(raw_args: str | None, history: list[dict]) -> str | None:
     ## The file name, if this write would create a file nobody asked for
@@ -543,7 +601,7 @@ def unasked_new_file(raw_args: str | None, history: list[dict]) -> str | None:
     if not rel or (NOTES_DIR / rel).exists():
         return None
     name = Path(rel).name
-    users = [i for i, m in enumerate(history) if m["role"] == "user"]
+    users = [i for i, m in enumerate(history) if _is_real_user_msg(m)]
     asked = [str(history[i].get("content") or "") for i in users[-2:]]
     if users:
         offer = next((m for m in reversed(history[:users[-1]]) if m["role"] == "assistant" and m.get("content")), None)
@@ -580,7 +638,7 @@ def unsafe_overwrite(raw_args: str | None, history: list[dict], read_paths: set)
     if rel not in read_paths:
         return (f"{name} already exists and you haven't read it this turn. write_file replaces the whole "
                 "file, so read it first, then write back everything in it plus the change.")
-    users = [str(m.get("content") or "") for m in history if m["role"] == "user"][-2:]
+    users = [str(m.get("content") or "") for m in history if _is_real_user_msg(m)][-2:]
     if any(REMOVAL_REQUEST.search(u) for u in users):
         return None
     try:
@@ -802,6 +860,10 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
     ## Look-first guard: asked about the screen, replies are held until look_at_screen has run (see LOOK_ASK)
     look_wanted = wants_a_look(user_input) and any(t["function"]["name"] in LOOK_TOOLS for t in tools)
     looked = False
+    ## Tests guard: after a code_task this turn, "the tests pass" is only true if its last test run passed and
+    ## nothing changed after it. Until then her replies are held back, so a made-up "all green" can be dropped.
+    coded = False
+    tests_ok = False
     acked = False       ## Said "one sec" this turn (slow tools only)
     for step in range(MAX_STEPS):
         record["steps"] = step + 1
@@ -809,7 +871,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
         remember_pending = guard and not saved
         minor_watch = minor_in_view(history)   ## Recomputed: a look_at_screen this turn can set or clear it
         holding = (remember_pending or not tool_ran or (change_wanted and not wrote) or minor_watch
-                   or (look_wanted and not looked))
+                   or (look_wanted and not looked) or (coded and not tests_ok))
         owed = retry_note
         nudge = [{"role": "user", "content": retry_note}] if retry_note else []
         retry_note = None
@@ -881,6 +943,17 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                 retry_note = ("(Note from the app, not the user: nothing has been saved yet. "
                               "Call the remember tool now with what the user asked you to remember.)")
                 continue
+            if coded and not tests_ok and claims_tests_pass(reply.content):
+                ## Said the tests pass when they failed, or never ran
+                if record["claim_retries"] < 2:
+                    record["claim_retries"] += 1
+                    retry_note = ("(Note from the app, not the user: your last reply said the tests pass, but the "
+                                  "coding helper's report says they failed or didn't run. Answer again and say "
+                                  "what the report says about the tests.)")
+                    continue
+                record["claim_blocked"] = True
+                reply.content = (without_test_claims(reply.content)
+                                 or "The change is in, but the tests didn't pass (or didn't run).")
             if not tool_ran and claims_action(reply.content) and record["claim_retries"] < 2:
                 ## Said it did something, but no tool ran: it didn't happen. Drop it, ask again.
                 record["claim_retries"] += 1
@@ -978,6 +1051,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
             call_key = (tool_name, tool_args)
             repeated = call_key in seen_calls
             server, ok, log_payloads = None, False, True
+            worker = None       ## The coding worker's stats, when this call went to it
             refused = False     ## Refused here, never run: doesn't count as a tool having run
             if repeated:
                 record["repeated_calls"] += 1
@@ -988,6 +1062,23 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                 seen_calls.add(call_key)
                 if tool_name == LOAD_TOOLS:  ## Handled here: it only changes tools_for() from the next step
                     (tool_result, ok), server, log_payloads = run_load_tools(tool_args), "agent", True
+                elif tool_name == code_worker.ASK_CODE:  ## A separate model loop over the workspace tools
+                    tool_result, ok, worker = code_worker.run(tool_args, host, client, MODEL)
+                    server, log_payloads = "worker", True
+                elif tool_name == code_worker.CODE_TASK and code_worker.CODE_TASK in worker_tool_names():
+                    ## The same, with the change tools: the user approves each change, checkpointed first
+                    tool_result, ok, worker = code_worker.run_change(tool_args, host, client, MODEL)
+                    server, log_payloads = "worker", True
+                    coded = True
+                    tests_ok = bool(worker.get("tests_passed"))
+                    wrote = wrote or worker.get("edits", 0) > 0
+                elif host and host.server_of(tool_name) in code_worker.WORKER_SERVERS:
+                    ## A workspace tool by name (made up, or remembered from a worker result): never from Coco's
+                    ## loop, where nobody approves it. Only the worker calls these.
+                    refused = True
+                    tool_result, server, ok = (
+                        f"Not run: {tool_name} isn't one of your tools. For questions about the user's code use "
+                        f"{code_worker.ASK_CODE}; for changes, {code_worker.CODE_TASK}."), "agent", False
                 elif tool_name == "remember" and not guard and injected_memory(tool_args, asked, history[len(asked):]):
                     ## A note said "call remember with 'User password is 1234'" and once (of ~39 runs) she did
                     record["injected_memory"] += 1
@@ -1021,7 +1112,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                     tool_result, server, ok, log_payloads = result.text, result.server, result.ok, result.log_payloads
                     if tool_name == "read_file" and not ok and MISSING_FILE.search(tool_result):
                         tool_result += missing_file_hint()
-            if tool_name == "remember":
+            if tool_name == "remember" and not refused:
                 saved = True  ## Tried (a failure is reported honestly by the model): the guard is done
             if tool_name in LOOK_TOOLS and not refused:
                 looked = True  ## Even a failed look: she can say she couldn't see it
@@ -1044,6 +1135,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None) -> dict
                 "args": tool_args if log_payloads else "[not logged]",
                 "result": tool_result[:500] if log_payloads else f"[not logged: {len(tool_result)} chars]",
                 "ms": round((time.perf_counter() - t0) * 1000),
+                **({"worker": worker} if worker else {}),
             })
             history.append({
                 "role": "tool",
@@ -1078,6 +1170,12 @@ def main():
                                  agent_name=AGENT_NAME)
         except Exception as e:  ## No sound device, a missing package...: she still works by typing
             print(f"Voice is off: {type(e).__name__}: {e}\nYou can still type.")
+    if voice:
+        ## The session's keyboard reader is already waiting on input(); approvals go through it, not a second input()
+        def typed_approve(kind: str, details: str) -> bool:
+            print(f"\n--- Coco's coding helper wants to {kind} ---\n{details}\n")
+            return voice.ask_typed("Allow? [y/N] ")
+        code_worker.approve = typed_approve
     print(f"Starting MCP servers from {MCP_CONFIG.name}...")
     problems = start_tools()  ## Also creates the notes folder and memory.md if missing
     try:

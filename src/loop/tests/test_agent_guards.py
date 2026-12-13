@@ -801,6 +801,12 @@ class LookFirst(unittest.TestCase):
         for ask in ["look at my shopping list", "look at this note", "what's the picture of health?",
                     "what do you think of her?", "I'll look at it later"]:
             self.assertFalse(agent.wants_a_look(ask), ask)
+        ## She answered these four times without looking ("the screen's dark")
+        for ask in ["what do you see", "what do you see now on the entire screen", "what can you see?",
+                    "what am I looking at"]:
+            self.assertTrue(agent.wants_a_look(ask), ask)
+        for ask in ["what do you see in my notes?", "the screen door is broken", "I can see why"]:
+            self.assertFalse(agent.wants_a_look(ask), ask)
 
 
 class WaitingLine(LookFirst):
@@ -957,3 +963,25 @@ class StyleExamples(unittest.TestCase):
         sent = self.script(agent.ModelReply(content="Black.", tool_calls=[]))
         agent.run_agent_traced("how do you take your coffee?", [{"role": "system", "content": "sys"}])
         self.assertEqual(sent[0][-1]["content"], "how do you take your coffee?")
+
+
+class RegressionFixes(unittest.TestCase):
+    def test_note_path_rejects_traversal(self):
+        self.assertIsNone(agent.note_path('{"path": "../../secret.txt"}'))
+        self.assertEqual(agent.note_path('{"path": "./ideas/todo.txt"}'), "ideas/todo.txt")
+
+    def test_file_change_wanted_ignores_invalid_json_app_note(self):
+        history = [
+            {"role": "user", "content": "Add eggs to shopping.txt"},
+            {"role": "user", "content": "Your last tool call was invalid JSON. Retry using only literal strings (no + or expressions)."},
+            {"role": "user", "content": "shopping.txt"},
+        ]
+        self.assertTrue(agent.file_change_wanted(history))
+
+    def test_memory_remember_ignores_partial_substring_and_date(self):
+        import tempfile, memory_store
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "memory.md"
+            self.assertIn("Remembered", memory_store.remember(p, "User likes green tea"))
+            self.assertEqual(memory_store.remember(p, "User likes green tea"), "Already remembered.")
+            self.assertIn("Remembered", memory_store.remember(p, "Likes tea"))

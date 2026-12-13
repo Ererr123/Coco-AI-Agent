@@ -11,6 +11,8 @@ memory.md
 persona*.md
 # Your own MCP server additions (may name accounts or repos; tokens go in environment variables)
 src/loop/mcp_servers.local.json
+# Job applications: your resumes, profile answers, found jobs and what was sent (phase 11)
+src/loop/job_data/
 # Secrets, if you ever keep any in a file
 .env
 *.token

@@ -52,6 +52,8 @@ class VoiceSession:
         self.engine = load_tts(tts)
         self.speaker = Speaker(self.engine, speaker)
         self.chunker = SpeechChunker()
+        self._chunker_lock = threading.Lock()
+        self._reply_cancelled = False
         self.keyboard_waiting = False
         self.mic = self.listener = None
         self.mic_problem = None
@@ -123,6 +125,28 @@ class VoiceSession:
             self.keyboard_waiting = False
         self.inputs.put(("text", line.strip()))
 
+    def ask_typed(self, question: str) -> bool:
+        """A typed yes/no in the middle of a turn (approving one of Coco's code changes). The keyboard reader may
+        already be waiting for the next message, and a second input() would race it for the line, so the answer
+        comes through the same queue. Spoken words don't count: "yes" is too easy to mishear (phase 6)."""
+        print(question, end="", flush=True)
+        while True:
+            if not self.keyboard_waiting:
+                self.keyboard_waiting = True
+                threading.Thread(target=self._read_keyboard, args=("",), daemon=True).start()
+            try:
+                mode, text = self.inputs.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if mode == "voice":
+                self._status(f"heard \"{text}\", but changes are only approved by typing: y or n")
+                print(question, end="", flush=True)
+                continue
+            if mode == "eof":
+                self.inputs.put((mode, text))   ## Still quits after this answer
+                return False
+            return text.strip().lower() in ("y", "yes")
+
     def prompt_again(self, prompt: str) -> None:
         """After a spoken turn, the typed prompt from before is still waiting: show it again."""
         if self.keyboard_waiting:
@@ -140,8 +164,12 @@ class VoiceSession:
         return time.monotonic() < self.quiet_from
 
     def _woken(self) -> None:
+        was_speaking = not self.speaker.idle.is_set()
         self.speaker.stop()   ## Barge-in: "hey Coco" while she's talking stops her
-        self.chunker = SpeechChunker()
+        with self._chunker_lock:
+            self.chunker = SpeechChunker()
+            if was_speaking:
+                self._reply_cancelled = True
         self.quiet_from = 0.0
         if self.listener.conversation and not self.told_conversation:
             self.told_conversation = True
@@ -191,19 +219,31 @@ class VoiceSession:
     ## ---- output ----
     def on_text(self, piece: str) -> None:
         """Gets the reply as it streams (next to the terminal printer) and speaks each finished sentence."""
-        for sentence in self.chunker.feed(piece):
+        with self._chunker_lock:
+            if self._reply_cancelled:
+                return
+            sentences = self.chunker.feed(piece)
+        for sentence in sentences:
             self.speaker.say(sentence)
 
     def end_reply(self, response: str | None = None, streamed: bool = True) -> None:
-        if not streamed and response:
-            self.on_text(response)   ## Nothing streamed (e.g. the max-steps message): say it whole
-        for sentence in self.chunker.flush():
+        with self._chunker_lock:
+            cancelled = self._reply_cancelled
+            self._reply_cancelled = False
+            if cancelled:
+                self.chunker = SpeechChunker()
+                return
+            sentences = self.chunker.feed(response) if (not streamed and response) else []
+            sentences += self.chunker.flush()
+            self.chunker = SpeechChunker()
+        for sentence in sentences:
             self.speaker.say(sentence)
-        self.chunker = SpeechChunker()
 
     def stop_speaking(self) -> None:
         self.speaker.stop()
-        self.chunker = SpeechChunker()
+        with self._chunker_lock:
+            self.chunker = SpeechChunker()
+            self._reply_cancelled = False
 
     def close(self) -> None:
         if self.mic:

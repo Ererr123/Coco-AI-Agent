@@ -11,7 +11,7 @@ mcp_host.py  (MCP client: starts servers, discovers tools, allowlist, routing, e
    |  MCP over stdio, one subprocess per server
    +-- notes:    @modelcontextprotocol/server-filesystem@2.2.0, limited to notes/
    +-- personal: servers/personal_server.py, limited to memory.md
-   +-- (optional, off by default) github, gmail, web, stackoverflow: see their sections below
+   +-- (optional, off by default) github, gmail, web, stackoverflow, workspace: see their sections below
    |  MCP over HTTPS (remote, optional, off by default)
    +-- deepwiki, context7
 ```
@@ -117,6 +117,7 @@ With every server on, the model gets about 24 tools and gets worse at using them
 | `email` | gmail | email, gmail, inbox, mail, unread, newsletter... |
 | `github` | github | github, repo, repository, commit, pull request, PR... |
 | `coding` | deepwiki, context7, stackoverflow | library, docs, api, error, traceback, code, python, Stack Overflow... or an `owner/repo` name like `ggml-org/llama.cpp` |
+| `workspace` | workspace | workspace, codebase, my project, this project, source code... plus your workspace names (add them as keywords) |
 
 - **Always loaded:** servers in no group, which are notes, personal and web. That's 9 tools.
 - **`load_tools`:** while any group is still unloaded, the model also gets this tool. Its description lists each group with its services and tools, so the model can load a group itself when the keywords miss, e.g. "use DeepWiki to...".
@@ -255,6 +256,21 @@ Three optional servers for programming questions. All are free, need no account,
   Context7 keys come from [context7.com](https://context7.com) and start with `ctx7sk`. Stack Exchange app keys come from [stackapps.com](https://stackapps.com/apps/oauth/register) and aren't secret.
 - **Evals:** `python evals/evals.py --servers web,deepwiki,context7,stackoverflow --repeat 3` runs the whole suite with all of them on, plus the `dev/` and `web/` cases.
 - They're in the `coding` tool group, so turning them on doesn't add any tools until a conversation is about code. See [Per-message tool loading](#per-message-tool-loading-tool_groups).
+
+## Your code projects (read-only, phase 10)
+
+Coco's own [`code_server.py`](../src/loop/servers/code_server.py) lets her list, search and read the code in folders you name, and nothing else: `list_files`, `search_code`, `read_code`. Every path is checked against the workspace (no `..`, other drives or links out), secret-looking files (`.env`, keys, tokens, credentials) are never listed or read, and results are capped. In a git repo, `.gitignore` is respected. Editing and running commands come later (see [phase 10](phase-10-coding-and-avatar.md)).
+
+Turn it on in `mcp_servers.local.json`, one `--workspace NAME=PATH` per project, and add the names as keywords so asking about a project loads the tools:
+```json
+{"servers": {"workspace": {"enabled": true,
+               "args": ["{here}/servers/code_server.py", "--workspace", "shoplist=C:/code/shoplist"]}},
+ "tool_groups": {"workspace": {"keywords": ["workspace", "codebase", "my code", "my project", "the project", "this project",
+                                             "source code", "source file", "source files", "shoplist"]}}}
+```
+Local settings replace a key whole, so `keywords` repeats the defaults. Start with a throwaway project, not this repo.
+
+Evals: `python evals/code_evals.py run --mode tools` (Coco answers questions about a practice project with these tools).
 
 ## Enable the services
 

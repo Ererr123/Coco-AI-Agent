@@ -184,7 +184,7 @@ Gmail, GitHub and screen looks. First words in `speed_bench.py --personal --step
 | notes, remember | 3.2–4.5 s | 2.8–5.3 s |
 | Gmail search | 15.1 s | **8.2 s** |
 | GitHub repos | 28.2 s | 33.2 s (not fixed, see below) |
-| Screen look | 9–15 s start + 13–18 s per look | ~11 s per look, no start wait |
+| Screen look | 9–15 s start + 13–18 s per look, and Coco at half speed for 5 min after | ~24–28 s per look on a real screen, no start wait; "Let me look." at once |
 
 What changed:
 1. **The vision model runs on the CPU only (`-ngl 0 --no-mmproj-offload`).** While it was loaded it took
@@ -217,6 +217,20 @@ Checked and **not** changed:
    ("Let me look.", "One sec.", "Hang on, checking.") is shown and spoken right away. It's said once
    per turn, and not when she already said something before the call. It never enters her reply or
    the history (`agent.waiting_line`). Gmail starts in ~8 s, so it gets none.
+
+**Correction (same day): real screenshots are slower than the vision evals.** The evals' images are small, so
+they measured ~11 s. A full screen on the CPU takes ~24–28 s: ~7 s to read the image, then ~20 s to write
+a ~100-token answer at 4.8 tokens/s. Putting just the image encoder on the GPU saved ~3 s, but it spilled
+Coco's model into shared memory (+0.6 GB), so it stays on the CPU. What would make looks faster: a smaller
+vision model (Qwen3-VL-4B or 2B: 2–4× faster writing on the CPU, needs the vision and picture evals), or
+shorter answers.
+
+Two bugs found in live use and fixed:
+- **She answered "what do you see?" without looking**, four times ("the screen's dark, cursor blinking").
+  The look-first guard now also catches "what do you see", "what am I looking at" and "the entire
+  screen".
+- **The vision model once died mid-request**, silently, with Coco's model also in RAM. The look failed with
+  "ConnectionError". Now it's started again and the look is retried once.
 
 Still slow to *finish*: **GitHub (33 s).** Its tools load mid-conversation, and the re-read (20 s in the
 bench) can only be avoided by loading them up front, which hurt tool choice. With the line above, her

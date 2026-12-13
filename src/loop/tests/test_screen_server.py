@@ -395,3 +395,44 @@ class Server(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VisionRestart(unittest.TestCase):
+    ## Once the vision model died mid-request: start it again and retry once, not "can't see"
+    class Proc:
+        def __init__(self, alive):
+            self.alive = alive
+        def poll(self):
+            return None if self.alive else 1
+
+    def worker(self, posts):
+        test = self
+        class W(ss.VisionWorker):
+            starts = 0
+            async def _ensure_running(self):
+                if not (self.proc and self.proc.poll() is None):
+                    W.starts += 1
+                    self.proc = test.Proc(True)
+            def _post(self, png, question):
+                result = posts.pop(0)
+                if isinstance(result, tuple):      ## ("died", error): it died while answering
+                    self.proc = test.Proc(False)
+                    raise result[1]
+                if isinstance(result, Exception):  ## Still running, just an error
+                    raise result
+                return result
+        w = W(None, None)
+        w.idle_task = object()                     ## No idle-stop task in tests
+        return w, W
+
+    def test_died_mid_request_is_restarted_and_retried(self):
+        import asyncio
+        w, W = self.worker([("died", ss.ToolError("The vision model didn't answer (ConnectionError).")), "A cat."])
+        self.assertEqual(asyncio.run(w.ask(b"png", "what is it?")), "A cat.")
+        self.assertEqual(W.starts, 2)
+
+    def test_error_from_a_live_model_is_not_retried(self):
+        import asyncio
+        w, _ = self.worker([ss.ToolError("The vision model returned HTTP 500."), "unused"])
+        with self.assertRaises(ss.ToolError):
+            asyncio.run(w.ask(b"png", "what is it?"))

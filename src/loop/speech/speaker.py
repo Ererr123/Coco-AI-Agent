@@ -192,11 +192,12 @@ class Speaker:
         gap = np.zeros(int(self.tts.sample_rate * GAP_SECONDS), np.float32)
         while True:
             generation, samples = self.audio.get()
-            if generation != self.generation:
-                continue
-            with self.buffer_lock:
-                self.buffer.append(np.concatenate([samples, gap]))
-                self.buffered += len(samples) + len(gap)
+            with self.lock:
+                if generation != self.generation:
+                    continue
+                with self.buffer_lock:
+                    self.buffer.append(np.concatenate([samples, gap]))
+                    self.buffered += len(samples) + len(gap)
             while generation == self.generation:   ## Until the sound card has taken it all, or stop()
                 with self.buffer_lock:
                     if self.buffered <= 0:

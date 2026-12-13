@@ -247,7 +247,9 @@ def style_parts(history: list[dict], entries: list[dict], k: int = 3,
         return None
     if "danger" in tags:   ## The act drops entirely: no style examples, only the care ones
         entries = [e for e in entries if "danger" in e["tags"]]
-    user_text = next((m.get("content") or "" for m in reversed(history) if m.get("role") == "user"), "")
+    user_text = next((m.get("content") or "" for m in reversed(history)
+                      if m.get("role") == "user"
+                      and not str(m.get("content") or "").startswith(("(Note from the app", "Your last tool call was invalid JSON."))), "")
     chosen = pick(entries, user_text, tags, k=k, rng=rng)
     lines = ["(Note from the app, not the user: how Coco sounds in other conversations, as style reference only. "
              "These are different pictures and people. Never reuse these lines or their details.)"]
