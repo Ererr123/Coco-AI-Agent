@@ -254,6 +254,55 @@ at once.
 
 ## Part B: a window and a face
 
+### B.0 The design (decided 2026-12-12)
+
+Mockup: `src/loop/ui/mockup.html`. Open it in a browser. All its data is made up, and the "Mascot" or minimize
+button shows the second mode.
+
+| Decision | Choice |
+|---|---|
+| Layout | **Side by side** (her stage left, tabs right), and **minimizing turns her into a desktop mascot**. Clicking her brings the window back |
+| Look | **Dark café**: espresso surfaces, caramel accent (her colour), cream text, sage/brick for pass/fail. Segoe UI for text, Cascadia Code for code |
+| Panels | Chat, Jobs, Activity (what she sees and does), Memory, plus voice controls on her stage. Panels are a list, so a new one is one entry |
+| Avatar | **3D, made in VRoid Studio** (character-creator sliders and presets, no drawing). A free VRoid Hub model whose licence allows edits is the fallback. Live2D is out: it needs a drawn, rigged illustration |
+
+**The window (side by side, ~1120×720, min ~860×560, custom dark title bar):**
+- **Her stage (left, 340 px):** the avatar on a soft caramel glow. Under it, a status pill ("Listening",
+  "Thinking…", "Reading parse.py", "Waiting for you: 1 change"), then voice controls: mic, conversation mode,
+  mute her voice, volume.
+- **Chat:** her messages in raised cards with a caramel edge; yours plain, on the right. Text streams in as
+  she speaks. Tool use shows as small chips inside her message ("read parse.py", "ran tests ✓ 24").
+  A composer with hold-to-talk, a text box (Enter sends) and send.
+- **Input bar (like Gemini's):** one rounded box. Attached files sit as chips at the top (images show a
+  thumbnail, other files their type), the text grows up to ~8 lines, and the controls run along the bottom:
+  **+** (upload files, photos, a screenshot of your screen, a file from a project folder), the project she codes
+  in for this chat, mic, and send (lit only when there's something to send). Files can also be dropped
+  anywhere on the chat or pasted. Enter sends, Shift+Enter starts a new line.
+- **What happens to a file you attach:** it's copied into `src/loop/uploads/` (git-ignored: it's yours).
+  - **Images** go to her vision model, the same path as `look_at_screen`.
+  - **Text and code** are put in the message up to a cap, because her context is 16k tokens. A bigger file
+    stays in `uploads/`, and the coding helper reads it with its tools instead.
+  - **PDFs** have their text pulled out first.
+  - Anything over 20 MB is refused, with the reason shown on the chip. A file is only ever read, never run.
+- **Code approval card** (in the chat): the diff, the branch it's checkpointed on, and Approve / Reject /
+  Show whole file. A click counts like typing y/n. **Voice never approves**, same rule as the console.
+- **Jobs:** sent today against the daily cap, minutes until the next one is allowed, ready count. Ready jobs
+  best fit first, each with Open in Chrome (the extension does the filling) and Skip. A "do these yourself"
+  list (Workday, iCIMS), and what was sent. The limits stay in code; the panel only shows them.
+- **Activity:** a timeline of what she heard, read, ran and is waiting on, and her last screenshot when she
+  looked at the screen.
+- **Memory:** search, edit or forget what she remembers, and her notes, so a wrong memory is fixed by hand.
+
+**The mascot (when you minimize):** a frameless, transparent, always-on-top window (~220×420) at the
+bottom-right of the screen, above the taskbar. She stands there idling, with a speech bubble for her latest
+reply (it fades after a few seconds) and a glow at her feet while listening. Hovering shows quick buttons:
+mic, quick chat, open window. Clicking her restores the window, and you can drag her anywhere. It renders
+at a lower fps than the window (B.5).
+
+**To check before building it:** pywebview's transparent windows on Windows. If it can't do a transparent,
+frameless, always-on-top window, the mascot uses PySide6 (Qt WebEngine with a translucent background, LGPL),
+and the main window stays pywebview. The page and its events are the same either way.
+
 ### B.1 The window
 
 **pywebview** (BSD): a native window around a local web page, with Python behind it. The agent,

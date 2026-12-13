@@ -13,6 +13,8 @@ persona*.md
 src/loop/mcp_servers.local.json
 # Job applications: your resumes, profile answers, found jobs and what was sent (phase 11)
 src/loop/job_data/
+# Files you attach in Coco's window (phase 10 interface)
+src/loop/uploads/
 # Secrets, if you ever keep any in a file
 .env
 *.token

@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Coco: interface mockup</title>
+<!--
+  Static mockup of Coco's window (phase 10, Part B). Open it in a browser: no server, no data.
+  Everything here is made up. The real window loads a page like this one in pywebview, and Python sends
+  the events (coco_text, state, plan, diff, jobs...) that this mockup fakes.
+  The minimize button (or the "Mascot" button) shows the desktop-mascot mode; click her to come back.
+-->
+<style>
+  :root {
+    /* Dark café: espresso surfaces, caramel accent, cream text */
+    --bg: #17110d;          /* window background */
+    --panel: #211912;       /* panels, chat area */
+    --raised: #2b2018;      /* cards, inputs */
+    --line: #3a2c21;        /* borders */
+    --text: #f1e4d1;        /* main text, cream */
+    --muted: #b09a83;       /* secondary text */
+    --faint: #7d6a58;       /* hints, timestamps */
+    --caramel: #c98a4b;     /* accent: her colour, buttons, focus */
+    --caramel-soft: rgba(201, 138, 75, .14);
+    --cream: #e9c99f;       /* highlight */
+    --ok: #8fb07c;          /* passed, approved, added lines */
+    --bad: #cf6b5c;         /* failed, rejected, removed lines */
+    --warn: #d9a54a;
+    --radius: 12px;
+    --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 14px/1.5 var(--ui); color: var(--text);
+    /* Stand-in for your desktop wallpaper, only seen in mascot mode */
+    background: radial-gradient(1200px 700px at 20% 10%, #3b4a5e 0%, #1d2430 55%, #12161d 100%);
+    display: grid; place-items: center; overflow: hidden;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  /* ---------- the window ---------- */
+  .window {
+    width: min(1120px, 96vw); height: min(720px, 94vh);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 30px 80px rgba(0,0,0,.55);
+    display: grid; grid-template-rows: 40px 1fr; overflow: hidden;
+    transition: transform .25s ease, opacity .25s ease;
+  }
+  .window.hidden { transform: scale(.96) translateY(20px); opacity: 0; pointer-events: none; }
+
+  .titlebar {
+    display: flex; align-items: center; gap: 10px; padding: 0 8px 0 16px;
+    border-bottom: 1px solid var(--line); -webkit-app-region: drag; user-select: none;
+  }
+  .titlebar .name { font-weight: 600; letter-spacing: .02em; }
+  .titlebar .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .titlebar .spacer { flex: 1; }
+  .titlebar .winbtn {
+    -webkit-app-region: no-drag; width: 34px; height: 28px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--muted);
+  }
+  .titlebar .winbtn:hover { background: var(--raised); color: var(--text); }
+  .titlebar .mascot-btn { width: auto; padding: 0 10px; font-size: 12px; }
+
+  .body { display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
+
+  /* ---------- left: her stage ---------- */
+  .stage {
+    border-right: 1px solid var(--line); display: grid; grid-template-rows: 1fr auto auto; grid-template-columns: minmax(0, 1fr); min-height: 0;
+    background: radial-gradient(420px 380px at 50% 40%, rgba(201,138,75,.16), transparent 70%), var(--bg);
+  }
+  .avatar-wrap { position: relative; display: grid; place-items: end center; overflow: hidden; }
+  .avatar { width: 230px; height: auto; margin-bottom: -6px; animation: breathe 4s ease-in-out infinite; }
+  @keyframes breathe { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-3px) } }
+  .avatar-note {
+    position: absolute; top: 12px; left: 12px; right: 12px; text-align: center;
+    font-size: 11px; color: var(--faint);
+  }
+
+  .status {
+    margin: 12px 16px 0; padding: 8px 12px; border-radius: 999px; background: var(--raised);
+    border: 1px solid var(--line); display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted);
+  }
+  .status .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--caramel); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(201,138,75,.6) } 100% { box-shadow: 0 0 0 8px rgba(201,138,75,0) } }
+  .status b { color: var(--text); font-weight: 600; }
+
+  .voice { display: flex; gap: 8px; padding: 12px 16px 16px; align-items: center; }
+  .chip {
+    border: 1px solid var(--line); background: var(--raised); border-radius: 999px;
+    padding: 6px 12px; font-size: 12px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; flex-shrink: 0;
+  }
+  .chip.on { border-color: var(--caramel); color: var(--text); background: var(--caramel-soft); }
+  .chip:hover { color: var(--text); }
+  .vol { flex: 1; min-width: 40px; accent-color: var(--caramel); }
+
+  /* ---------- right: tabs and panels ---------- */
+  .side { display: grid; grid-template-rows: 44px 1fr; min-height: 0; background: var(--panel); }
+  .tabs { display: flex; gap: 2px; padding: 6px 10px 0; border-bottom: 1px solid var(--line); }
+  .tab {
+    border: 0; background: transparent; color: var(--muted); padding: 8px 14px; border-radius: 10px 10px 0 0;
+    display: inline-flex; gap: 8px; align-items: center; position: relative;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--text); background: var(--bg); }
+  .tab.active::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; background: var(--caramel); border-radius: 2px; }
+  .tab .badge { font-size: 11px; background: var(--caramel); color: #1b120b; border-radius: 999px; padding: 0 6px; font-weight: 700; }
+  .tab.add { margin-left: auto; color: var(--faint); }
+
+  .panel { display: none; min-height: 0; background: var(--bg); }
+  .panel.active { display: grid; }
+
+  /* chat */
+  #chat { grid-template-rows: 1fr auto; }
+  .messages { overflow-y: auto; padding: 18px 22px; display: flex; flex-direction: column; gap: 14px; }
+  .messages > * { flex-shrink: 0; }   /* a long chat scrolls; it never squeezes a card */
+  .msg { max-width: 82%; }
+  .msg .who { font-size: 11px; color: var(--faint); margin-bottom: 3px; }
+  .msg.coco .bubble { background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--caramel); }
+  .msg.you { align-self: flex-end; }
+  .msg.you .who { text-align: right; }
+  .msg.you .bubble { background: #33261c; }
+  .bubble { padding: 10px 14px; border-radius: var(--radius); }
+  .msg.you .bubble { white-space: pre-wrap; }   /* keep your line breaks */
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .tool { font: 12px var(--mono); color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
+  .tool.ok { color: var(--ok); }
+  .typing::after { content: "▍"; color: var(--caramel); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0 } }
+
+  /* approval card: a code change waiting for you */
+  .approve {
+    align-self: stretch; border: 1px solid var(--caramel); border-radius: var(--radius); overflow: hidden;
+    background: var(--panel);
+  }
+  .approve header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--caramel-soft); }
+  .approve header b { font-weight: 600; }
+  .approve header span { color: var(--muted); font-size: 12px; }
+  .diff { font: 12.5px/1.55 var(--mono); padding: 10px 0; margin: 0; overflow-x: auto; }
+  .diff div { padding: 0 14px; white-space: pre; }
+  .diff .add { background: rgba(143,176,124,.12); color: #cfe3c4; }
+  .diff .del { background: rgba(207,107,92,.12); color: #f0c2ba; }
+  .diff .file { color: var(--cream); padding-bottom: 4px; }
+  .approve footer { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); }
+  .btn { border: 1px solid var(--line); background: var(--raised); border-radius: 8px; padding: 6px 14px; }
+  .btn.primary { background: var(--caramel); border-color: var(--caramel); color: #1b120b; font-weight: 600; }
+  .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
+  .btn:hover { filter: brightness(1.08); }
+  .approve footer small { margin-left: auto; color: var(--faint); font-size: 11px; }
+
+  /* Input bar: one rounded box. Attached files on top, the text in the middle (grows), controls along the bottom */
+  .composer-wrap { padding: 10px 16px 14px; background: var(--bg); position: relative; }
+  .composer {
+    background: var(--raised); border: 1px solid var(--line); border-radius: 22px; padding: 8px 8px 6px;
+    display: flex; flex-direction: column; gap: 4px; transition: border-color .15s, box-shadow .15s;
+  }
+  .composer:focus-within { border-color: var(--caramel); box-shadow: 0 0 0 3px var(--caramel-soft); }
+  .composer textarea {
+    resize: none; min-height: 24px; max-height: 200px; background: transparent; color: var(--text); border: 0;
+    padding: 6px 10px 2px; font: inherit; font-size: 15px; outline: none; overflow-y: auto;
+  }
+  .composer textarea::placeholder { color: var(--faint); }
+  .attachments { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 4px; }
+  .attachments:empty { display: none; }
+  .att {
+    position: relative; display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 6px 28px 6px 6px; max-width: 220px;
+  }
+  .att .ic { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; font: 600 10px var(--mono);
+             background: var(--caramel-soft); color: var(--cream); flex-shrink: 0; overflow: hidden; }
+  .att .ic img { width: 100%; height: 100%; object-fit: cover; }
+  .att .nm { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .att .sz { font-size: 11px; color: var(--faint); }
+  .att .x { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border: 0; border-radius: 50%;
+            background: var(--raised); color: var(--muted); font-size: 12px; line-height: 20px; padding: 0; }
+  .att .x:hover { color: var(--text); background: var(--line); }
+  .att.big .nm { color: var(--warn); }
+  .controls { display: flex; align-items: center; gap: 4px; }
+  .controls .grow { flex: 1; }
+  .ctl { height: 36px; min-width: 36px; border-radius: 18px; border: 0; background: transparent; color: var(--muted);
+         display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; font-size: 13px; }
+  .ctl:hover { background: var(--panel); color: var(--text); }
+  .ctl.plus { font-size: 22px; font-weight: 300; padding: 0; width: 36px; }
+  .ctl.on { color: var(--text); background: var(--caramel-soft); }
+  .ctl.mic.live { color: var(--caramel); }
+  .send { width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--line); color: var(--faint); font-size: 16px;
+          transition: background .15s, color .15s; }
+  .send.ready { background: var(--caramel); color: #1b120b; }
+  .menu {
+    position: absolute; left: 20px; bottom: 100%; margin-bottom: -4px; min-width: 250px; background: var(--raised);
+    border: 1px solid var(--line); border-radius: 14px; padding: 6px; box-shadow: 0 16px 40px rgba(0,0,0,.5); display: none; z-index: 5;
+  }
+  .menu.open { display: block; }
+  .menu button { width: 100%; display: flex; gap: 12px; align-items: center; text-align: left; border: 0; background: transparent;
+                 padding: 9px 12px; border-radius: 10px; }
+  .menu button:hover { background: var(--panel); }
+  .menu .mi { width: 22px; text-align: center; }
+  .menu small { display: block; color: var(--faint); font-size: 11px; }
+  .composer-hint { font-size: 11px; color: var(--faint); text-align: center; margin-top: 6px; }
+  /* Dropping files anywhere on the chat */
+  .drop {
+    position: absolute; inset: 8px; border: 2px dashed var(--caramel); border-radius: 16px; background: rgba(23,17,13,.88);
+    display: none; place-items: center; color: var(--cream); font-size: 16px; z-index: 6; pointer-events: none;
+  }
+  #chat.dragging .drop { display: grid; }
+  #chat { position: relative; }
+  .msg .files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-bottom: 6px; }
+
+  /* panels shared */
+  .scroll { overflow-y: auto; padding: 18px 22px; }
+  h3 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px; }
+  .stat { background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+  .stat .n { font-size: 22px; font-weight: 600; }
+  .stat .l { font-size: 12px; color: var(--muted); }
+  .rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 20px; }
+  .row { display: grid; grid-template-columns: 44px 1fr auto; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+  .fit { font-weight: 700; text-align: center; border-radius: 8px; padding: 4px 0; background: var(--caramel-soft); color: var(--cream); }
+  .fit.hi { background: rgba(143,176,124,.16); color: #cfe3c4; }
+  .row .t { font-weight: 600; }
+  .row .s { font-size: 12px; color: var(--muted); }
+  .row .acts { display: flex; gap: 6px; }
+  .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); }
+
+  .timeline { display: flex; flex-direction: column; gap: 0; margin-bottom: 20px; }
+  .ev { display: grid; grid-template-columns: 56px 16px 1fr; gap: 10px; align-items: start; }
+  .ev time { font: 12px var(--mono); color: var(--faint); padding-top: 2px; }
+  .ev .rail { position: relative; height: 100%; min-height: 30px; }
+  .ev .rail::before { content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 2px; background: var(--line); }
+  .ev .rail::after { content: ""; position: absolute; left: 3px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--raised); border: 2px solid var(--caramel); }
+  .ev .what { padding-bottom: 12px; }
+  .ev .what small { display: block; color: var(--muted); font-size: 12px; }
+  .shot { border: 1px solid var(--line); border-radius: var(--radius); height: 170px; display: grid; place-items: center; color: var(--faint);
+          background: repeating-linear-gradient(45deg, var(--panel), var(--panel) 10px, var(--raised) 10px, var(--raised) 20px); }
+
+  .mem { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin-bottom: 6px; }
+  .mem .acts { display: flex; gap: 4px; opacity: .5; }
+  .mem:hover .acts { opacity: 1; }
+  .icon-btn { border: 0; background: transparent; color: var(--muted); border-radius: 6px; padding: 2px 8px; }
+  .icon-btn:hover { background: var(--raised); color: var(--text); }
+  .search { width: 100%; margin-bottom: 14px; background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font: inherit; outline: none; }
+
+  .empty { display: grid; place-items: center; color: var(--faint); text-align: center; padding: 40px; }
+
+  /* ---------- desktop mascot ---------- */
+  .mascot {
+    position: fixed; right: 28px; bottom: 20px; width: 220px; display: none; flex-direction: column; align-items: flex-end;
+    user-select: none;
+  }
+  .mascot.shown { display: flex; animation: pop .3s ease; }
+  @keyframes pop { from { transform: translateY(20px); opacity: 0 } to { transform: none; opacity: 1 } }
+  .mascot .speech {
+    max-width: 240px; background: var(--raised); color: var(--text); border: 1px solid var(--line); border-left: 3px solid var(--caramel);
+    padding: 8px 12px; border-radius: 12px 12px 4px 12px; font-size: 13px; margin-bottom: 6px; margin-right: 40px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  }
+  .mascot .body-wrap { position: relative; cursor: pointer; }
+  .mascot .avatar { width: 170px; filter: drop-shadow(0 10px 18px rgba(0,0,0,.5)); }
+  .mascot .ring { position: absolute; left: 50%; bottom: 0; width: 120px; height: 14px; transform: translateX(-50%); border-radius: 50%;
+                  background: radial-gradient(closest-side, rgba(201,138,75,.55), transparent); }
+  .mascot .hover-bar {
+    position: absolute; top: 40%; left: -8px; display: flex; flex-direction: column; gap: 6px; opacity: 0; transition: opacity .2s;
+  }
+  .mascot .body-wrap:hover .hover-bar { opacity: 1; }
+  .mascot .hover-bar button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--raised); }
+  .hint { position: fixed; left: 24px; bottom: 20px; color: #9fb0c6; font-size: 12px; display: none; }
+  .hint.shown { display: block; }
+</style>
+</head>
+<body>
+
+<!-- ===== Side-by-side window ===== -->
+<div class="window" id="window">
+  <div class="titlebar">
+    <span class="dot" title="All servers up"></span>
+    <span class="name">Coco</span>
+    <span class="spacer"></span>
+    <button class="winbtn mascot-btn" onclick="toMascot()" title="Shrink to the desktop">Mascot</button>
+    <button class="winbtn" onclick="toMascot()" title="Minimize: she moves to your desktop">&#8212;</button>
+    <button class="winbtn" title="Maximize">&#9744;</button>
+    <button class="winbtn" title="Close (she keeps running in the tray)">&#10005;</button>
+  </div>
+
+  <div class="body">
+    <!-- Her stage -->
+    <section class="stage">
+      <div class="avatar-wrap">
+        <div class="avatar-note">placeholder: her VRoid model renders here (three-vrm)</div>
+        <svg class="avatar" viewBox="0 0 200 260" aria-label="Coco (placeholder)">
+          <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a5a35"/><stop offset="1" stop-color="#5b3a22"/></linearGradient></defs>
+          <!-- body -->
+          <path d="M40 260 C45 200 70 175 100 172 C130 175 155 200 160 260 Z" fill="url(#g)"/>
+          <path d="M82 178 L100 210 L118 178" fill="#e9c99f" opacity=".85"/>
+          <!-- neck and head -->
+          <rect x="91" y="150" width="18" height="26" rx="8" fill="#e8c4a2"/>
+          <ellipse cx="100" cy="118" rx="38" ry="44" fill="#efcfae"/>
+          <!-- hair -->
+          <path d="M60 120 C55 70 85 58 100 58 C125 58 148 72 140 125 C135 105 128 92 100 90 C80 92 66 104 60 120 Z" fill="#4a2f1f"/>
+          <path d="M60 118 C56 150 62 172 72 182 C66 160 66 140 68 122 Z" fill="#4a2f1f"/>
+          <!-- beret -->
+          <ellipse cx="106" cy="62" rx="52" ry="16" fill="#3b2418" transform="rotate(-10 106 62)"/>
+          <circle cx="128" cy="46" r="4" fill="#3b2418"/>
+          <!-- sunglasses on her head -->
+          <g transform="rotate(-8 100 78)"><rect x="70" y="72" width="26" height="12" rx="5" fill="#1d1612"/><rect x="104" y="72" width="26" height="12" rx="5" fill="#1d1612"/><rect x="95" y="76" width="10" height="3" fill="#1d1612"/></g>
+          <!-- face -->
+          <path d="M84 120 q6 -5 12 0" stroke="#3b2418" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <path d="M106 120 q6 -5 12 0" stroke="#3b2418" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <path d="M92 142 q9 6 18 -1" stroke="#a5584a" stroke-width="3" fill="none" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="status" id="status"><span class="pulse"></span><span>Listening. Say <b>"Coco"</b> or just talk</span></div>
+      <div class="voice">
+        <button class="chip on" onclick="this.classList.toggle('on')" title="Mic on/off">&#127908; Mic</button>
+        <button class="chip on" onclick="this.classList.toggle('on')" title="Conversation mode: no wake word between turns">&#128172; Conversation</button>
+        <button class="chip" onclick="this.classList.toggle('on')" title="Mute her voice (text only)">&#128263;</button>
+        <input class="vol" type="range" min="0" max="100" value="70" title="Her volume">
+      </div>
+    </section>
+
+    <!-- Tabs and panels -->
+    <section class="side">
+      <nav class="tabs" id="tabs"></nav>
+
+      <!-- Chat -->
+      <div class="panel" id="chat">
+        <div class="messages">
+          <div class="msg you"><div class="who">You · 21:40</div><div class="bubble">can you make the parser take "1,5 kg flour"?</div></div>
+          <div class="msg coco">
+            <div class="who">Coco · 21:40</div>
+            <div class="bubble">European decimals, how cultured of you. Give me a sec, I'm reading the parser.
+              <div class="tools"><span class="tool">read parse.py</span><span class="tool">search "QTY_FIRST"</span><span class="tool ok">ran tests ✓ 24</span></div>
+            </div>
+          </div>
+          <div class="approve">
+            <header><b>Change to approve</b><span>shoplist · 1 file · +3 −1 · checkpoint on coco/comma-decimals</span></header>
+            <div class="diff">
+              <div class="file">shoplist/parse.py</div>
+              <div>@@ -14,7 +14,9 @@ def parse_line(line):</div>
+              <div class="del">-QTY_FIRST = re.compile(r"^(\d+(?:\.\d+)?)\s*(\w+)?\s+(.*)")</div>
+              <div class="add">+QTY_FIRST = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(\w+)?\s+(.*)")</div>
+              <div>     m = QTY_FIRST.match(line)</div>
+              <div class="add">+    qty = m.group(1).replace(",", ".")</div>
+              <div class="add">+    amount = float(qty)</div>
+            </div>
+            <footer>
+              <button class="btn primary">Approve</button>
+              <button class="btn danger">Reject</button>
+              <button class="btn">Show whole file</button>
+              <small>Click or type y / n. Your voice never approves.</small>
+            </footer>
+          </div>
+          <div class="msg coco"><div class="who">Coco · now</div><div class="bubble typing">Before you ask: yes, I tried "1,5 kg flour" myself this time</div></div>
+        </div>
+        <div class="composer-wrap">
+          <div class="menu" id="addMenu">
+            <button onclick="pick('*')"><span class="mi">&#128206;</span><span>Upload files<small>Files, code, PDFs, etc.</small></span></button>
+            <button onclick="pick('image/*')"><span class="mi">&#128444;</span><span>Photos<small>Uses her vision model to look</small></span></button>
+            <button onclick="fakeScreenshot()"><span class="mi">&#128421;</span><span>Screenshot of my screen<small>Looks at screen</small></span></button>
+            <button><span class="mi">&#128193;</span><span>From a project folder<small>A file from a current project she can work in</small></span></button>
+          </div>
+          <div class="composer">
+            <div class="attachments" id="attachments"></div>
+            <textarea id="input" rows="1" placeholder="Ask Coco"></textarea>
+            <div class="controls">
+              <button class="ctl plus" id="plus" title="Add files">+</button>
+              <button class="ctl" id="project" title="Which project she codes in for this chat">&#128193; shoplist &#9662;</button>
+              <span class="grow"></span>
+              <button class="ctl mic live" title="Talk (or hold)">&#127908;</button>
+              <button class="send" id="send" title="Send (Enter)">&#10148;</button>
+            </div>
+          </div>
+          <div class="composer-hint">Enter sends · Shift+Enter new line · drop or paste files anywhere</div>
+          <input type="file" id="filePick" multiple hidden>
+        </div>
+        <div class="drop">Drop files for Coco</div>
+      </div>
+
+      <!-- Jobs -->
+      <div class="panel" id="jobs">
+        <div class="scroll">
+          <div class="stats">
+            <div class="stat"><div class="n">3 / 10</div><div class="l">sent today</div></div>
+            <div class="stat"><div class="n">2 min</div><div class="l">until the next one is allowed</div></div>
+            <div class="stat"><div class="n">18</div><div class="l">ready she can fill</div></div>
+          </div>
+          <h3>Ready, best fit first</h3>
+          <div class="rows">
+            <div class="row"><div class="fit hi">10</div><div><div class="t">Junior Software Engineer</div><div class="s">Acme Robotics · Greenhouse · SWE resume · remote</div></div><div class="acts"><button class="btn primary">Open in Chrome</button><button class="btn">Skip</button></div></div>
+            <div class="row"><div class="fit hi">9</div><div><div class="t">Software Engineer</div><div class="s">Northwind Labs · Ashby · SWE resume · Boston, MA</div></div><div class="acts"><button class="btn">Open</button><button class="btn">Skip</button></div></div>
+            <div class="row"><div class="fit">8</div><div><div class="t">Data Engineer</div><div class="s">Globex · Ashby · AI resume · remote</div></div><div class="acts"><button class="btn">Open</button><button class="btn">Skip</button></div></div>
+            <div class="row"><div class="fit">7</div><div><div class="t">Junior Vision Engineer</div><div class="s">Initech · Ashby · AI resume · Chicago, IL</div></div><div class="acts"><button class="btn">Open</button><button class="btn">Skip</button></div></div>
+          </div>
+          <h3>Do these yourself <span class="tag">Workday, iCIMS: need an account</span></h3>
+          <div class="rows">
+            <div class="row"><div class="fit hi">10</div><div><div class="t">Associate Software Engineer</div><div class="s">Umbrella Corp · Workday · SWE resume</div></div><div class="acts"><button class="btn">Open</button><button class="btn">Done</button></div></div>
+          </div>
+          <h3>Sent</h3>
+          <div class="rows">
+            <div class="row"><div class="fit">8</div><div><div class="t">Software Engineer 1</div><div class="s">Hooli · sent 21:12 · 2 answers saved for next time</div></div><div class="acts"><span class="tag">sent</span></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Activity: what she sees and does -->
+      <div class="panel" id="activity">
+        <div class="scroll">
+          <h3>What she's doing</h3>
+          <div class="timeline">
+            <div class="ev"><time>21:40:02</time><span class="rail"></span><div class="what">Heard you <small>"can you make the parser take 1,5 kg flour"</small></div></div>
+            <div class="ev"><time>21:40:04</time><span class="rail"></span><div class="what">Coding helper <small>read parse.py, searched QTY_FIRST</small></div></div>
+            <div class="ev"><time>21:40:31</time><span class="rail"></span><div class="what">Ran tests <small>python -m unittest · 24 passed · ran without asking (read-only)</small></div></div>
+            <div class="ev"><time>21:40:40</time><span class="rail"></span><div class="what">Waiting for you <small>1 change to approve</small></div></div>
+          </div>
+          <h3>Last look at your screen</h3>
+          <div class="shot">screenshot from look_at_screen shows here (only when she looked)</div>
+        </div>
+      </div>
+
+      <!-- Memory and notes -->
+      <div class="panel" id="memory">
+        <div class="scroll">
+          <input class="search" placeholder="Search what she remembers…">
+          <h3>About you</h3>
+          <div class="mem"><span>Your name is Palmtree</span><span class="acts"><button class="icon-btn">edit</button><button class="icon-btn">forget</button></span></div>
+          <div class="mem"><span>Prefers short answers when coding</span><span class="acts"><button class="icon-btn">edit</button><button class="icon-btn">forget</button></span></div>
+          <h3 style="margin-top:18px">Her notes</h3>
+          <div class="mem"><span>shoplist: tests live in tests/, run with unittest</span><span class="acts"><button class="icon-btn">edit</button><button class="icon-btn">delete</button></span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- ===== Desktop mascot (what minimize turns the window into) ===== -->
+<div class="mascot" id="mascot">
+  <div class="speech" id="speech">Tests pass. You're welcome, by the way.</div>
+  <div class="body-wrap" onclick="toWindow()" title="Click: back to the window">
+    <div class="hover-bar" onclick="event.stopPropagation()">
+      <button title="Mic on/off">&#127908;</button>
+      <button title="Quick chat">&#128172;</button>
+      <button title="Open the window" onclick="toWindow()">&#9634;</button>
+    </div>
+    <svg class="avatar" viewBox="0 0 200 260"><use href="#none"/></svg>
+    <span class="ring"></span>
+  </div>
+</div>
+<div class="hint" id="hint">Mascot mode: she stands on your desktop, always on top. Click her to bring the window back. Hover for quick buttons.</div>
+
+<script>
+  // Panels are a list, so a new one (settings, calendar…) is one entry: id, label, optional badge.
+  // In the real window, Python sends {"panel": id, ...} events and each panel's code renders them.
+  const PANELS = [
+    { id: "chat", label: "Chat" },
+    { id: "jobs", label: "Jobs", badge: "18" },
+    { id: "activity", label: "Activity" },
+    { id: "memory", label: "Memory" },
+  ];
+  const tabs = document.getElementById("tabs");
+  function show(id) {
+    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.id === id));
+    document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === id));
+  }
+  for (const p of PANELS) {
+    const b = document.createElement("button");
+    b.className = "tab"; b.dataset.id = p.id; b.textContent = p.label;
+    if (p.badge) { const s = document.createElement("span"); s.className = "badge"; s.textContent = p.badge; b.append(s); }
+    b.onclick = () => show(p.id);
+    tabs.append(b);
+  }
+  const add = document.createElement("button");
+  add.className = "tab add"; add.textContent = "+"; add.title = "More panels later";
+  tabs.append(add);
+  show("chat");
+
+  // The mascot reuses the stage's avatar drawing
+  const mascotSvg = document.querySelector("#mascot svg");
+  mascotSvg.innerHTML = document.querySelector(".stage .avatar").innerHTML;
+
+  function toMascot() {
+    document.getElementById("window").classList.add("hidden");
+    document.getElementById("mascot").classList.add("shown");
+    document.getElementById("hint").classList.add("shown");
+  }
+  function toWindow() {
+    document.getElementById("window").classList.remove("hidden");
+    document.getElementById("mascot").classList.remove("shown");
+    document.getElementById("hint").classList.remove("shown");
+  }
+
+  // ---------- input bar: files, growing text, send ----------
+  const input = document.getElementById("input"), sendBtn = document.getElementById("send");
+  const attBox = document.getElementById("attachments"), menu = document.getElementById("addMenu");
+  const chat = document.getElementById("chat"), filePick = document.getElementById("filePick");
+  const MAX_MB = 20;   // Bigger files are refused, with the reason on the chip
+  let files = [];
+
+  const ext = name => (name.split(".").pop() || "").slice(0, 4).toUpperCase();
+  const size = b => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+  function refresh() {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 200) + "px";
+    sendBtn.classList.toggle("ready", !!input.value.trim() || files.some(f => !f.tooBig));
+  }
+  function chip(f, removable) {
+    const d = document.createElement("div");
+    d.className = "att" + (f.tooBig ? " big" : "");
+    const ic = f.url ? `<img src="${f.url}" alt="">` : ext(f.name);
+    d.innerHTML = `<span class="ic">${ic}</span><span><div class="nm"></div><div class="sz">${f.tooBig ? `over ${MAX_MB} MB: not sent` : size(f.size)}</div></span>`;
+    d.querySelector(".nm").textContent = f.name;
+    if (removable) {
+      const x = document.createElement("button");
+      x.className = "x"; x.textContent = "✕"; x.title = "Remove";
+      x.onclick = () => { files = files.filter(g => g !== f); draw(); };
+      d.append(x);
+    }
+    return d;
+  }
+  function draw() { attBox.replaceChildren(...files.map(f => chip(f, true))); refresh(); }
+  function addFiles(list) {
+    for (const file of list) {
+      files.push({ name: file.name || "pasted image.png", size: file.size, tooBig: file.size > MAX_MB * 1048576,
+                   url: file.type.startsWith("image/") ? URL.createObjectURL(file) : null });
+    }
+    draw(); input.focus();
+  }
+  function pick(accept) { menu.classList.remove("open"); filePick.accept = accept; filePick.click(); }
+  function fakeScreenshot() {
+    menu.classList.remove("open");
+    files.push({ name: "screen.png", size: 412000, url: null }); draw();
+  }
+  filePick.onchange = () => { addFiles(filePick.files); filePick.value = ""; };
+  document.getElementById("plus").onclick = e => { e.stopPropagation(); menu.classList.toggle("open"); };
+  document.addEventListener("click", e => { if (!menu.contains(e.target)) menu.classList.remove("open"); });
+  input.addEventListener("input", refresh);
+  input.addEventListener("paste", e => {
+    const pasted = [...e.clipboardData.files];
+    if (pasted.length) { e.preventDefault(); addFiles(pasted); }
+  });
+  input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+  sendBtn.onclick = send;
+  // Drag files anywhere over the chat
+  let depth = 0;
+  chat.addEventListener("dragenter", e => { e.preventDefault(); depth++; chat.classList.add("dragging"); });
+  chat.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; chat.classList.remove("dragging"); } });
+  chat.addEventListener("dragover", e => e.preventDefault());
+  chat.addEventListener("drop", e => { e.preventDefault(); depth = 0; chat.classList.remove("dragging"); addFiles(e.dataTransfer.files); });
+
+  function send() {
+    const text = input.value.trim(), sent = files.filter(f => !f.tooBig);
+    if (!text && !sent.length) return;
+    const msgs = document.querySelector(".messages");
+    const m = document.createElement("div");
+    m.className = "msg you";
+    m.innerHTML = `<div class="who">You · now</div>`;
+    if (sent.length) { const fl = document.createElement("div"); fl.className = "files"; fl.append(...sent.map(f => chip(f, false))); m.append(fl); }
+    if (text) { const b = document.createElement("div"); b.className = "bubble"; b.textContent = text; m.append(b); }
+    msgs.append(m);
+    const r = document.createElement("div");
+    r.className = "msg coco";
+    r.innerHTML = `<div class="who">Coco · now</div><div class="bubble">(mockup: no Coco behind this page) ${sent.length ? `Got ${sent.length} file${sent.length > 1 ? "s" : ""}.` : ""}</div>`;
+    msgs.append(r);
+    msgs.scrollTop = msgs.scrollHeight;
+    input.value = ""; files = []; draw();
+  }
+
+  // Fake status changes, the way state events would move it
+  const states = [
+    ['<span class="pulse"></span><span>Listening. Say <b>"Coco"</b> or just talk</span>'],
+    ['<span class="pulse"></span><span>Thinking…</span>'],
+    ['<span class="pulse"></span><span>Reading <b>parse.py</b></span>'],
+    ['<span class="pulse"></span><span>Waiting for you: <b>1 change</b> to approve</span>'],
+  ];
+  let i = 0;
+  setInterval(() => { i = (i + 1) % states.length; document.getElementById("status").innerHTML = states[i][0]; }, 3000);
+</script>
+</body>
+</html>
