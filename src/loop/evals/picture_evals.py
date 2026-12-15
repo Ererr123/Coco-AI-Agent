@@ -91,7 +91,7 @@ async def describe(only: str):
     todo = [c for c in picture_set.cases() if c["image"] and only in c["id"] and c["id"] not in known]
     print(f"Vision prompt {vision_key()}: {len(known)} cached, {len(todo)} to describe")
     if todo:
-        worker = ss.VisionWorker(str(ROOT / "llama-b12321-bin-win-vulkan-x64" / "llama-server.exe"), str(ROOT / "logs"))
+        worker = ss.VisionWorker(str(ROOT / "llama-b13171-bin-win-vulkan-x64" / "llama-server.exe"), str(ROOT / "logs"))
         try:
             for c in todo:
                 buf = io.BytesIO()

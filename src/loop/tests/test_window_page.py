@@ -123,6 +123,13 @@ class Page(unittest.TestCase):
         self.assertEqual(self.page.locator("#attachments .att img").count(), 1)
         self.assertIn("over 20 MB", self.page.locator("#attachments .att.big").inner_text())
 
+    def test_without_a_model_she_is_the_picture_with_a_way_to_add_one(self):
+        self.assertTrue(self.page.locator("#placeholder").is_visible())
+        self.assertFalse(self.page.locator("#avatar3d").is_visible())
+        self.page.evaluate("coco.mouth(0.5); coco.pause(true)")   ## No model: these do nothing, and don't fail
+        self.page.click("#addModel")
+        self.assertEqual(self.calls("pick_avatar"), [["pick_avatar"]])
+
     def test_an_approval_is_a_click_or_a_typed_y(self):
         self.receive({"type": "approval", "id": "a1", "kind": "edit parse.py", "details": "Replace:\nold\n\nWith:\nnew"})
         self.assertEqual(self.page.locator(".diff .del").inner_text(), "-old")

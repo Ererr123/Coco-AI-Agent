@@ -242,7 +242,7 @@
       "description": "Coco's own screen server (screen_server.py, phase 7): window title and control text (Win32, UI Automation) and Windows OCR. Looks only when a tool is called: by default the window the user was using (Coco's own console skipped), or any open window by name, the whole screen, or all windows when asked; screenshots stay in memory. Look only: no clicking or typing. Needs requirements-vision.txt. Off by default.",
       "enabled": false,
       "command": "{python}",
-      "args": ["{here}/servers/screen_server.py", "--llama-server", "{root}/llama-b12321-bin-win-vulkan-x64/llama-server.exe",
+      "args": ["{here}/servers/screen_server.py", "--llama-server", "{root}/llama-b13171-bin-win-vulkan-x64/llama-server.exe",
                "--log-dir", "{root}/logs", "--preload", "--uploads", "{here}/uploads"],
       "timeout": 240,
       "_timeout": "look_at_screen starts the vision model (Qwen3-VL-8B, on a free local port) on the first look; it stops after 5 idle minutes.",

@@ -336,9 +336,12 @@ thinking, tool:<name>, speaking), `mouth` (lip-sync values), `plan`, `diff`. Fro
 | Look | Clean 3D anime | Closest to hand-drawn anime |
 | Verdict | **Start here** | Upgrade later if you want the drawn look; swap the renderer, keep the events |
 
-Her design: build your own in VRoid, in her style (beret, aviator sunglasses on her head, brown and
-caramel fashion, the confident lean) rather than copying a canon model. Keep the file in `assets/`,
-git-ignored if it's large or bought. If you buy a model on Booth, check its licence first.
+Her design (built 2026-12-14): made in VRoid Studio from VRoid's own parts and free Booth items: a spring
+coat over a fitted black turtleneck, pearl earrings, belly and tongue piercings. The window adds a silver ring
+in her left ear, a faded crescent-moon tattoo inside her left wrist, drawn-style shading and her faces. No
+glasses: tried and dropped. How to change her is in [vroid-guide.md](vroid-guide.md). The file goes in
+`src/loop/ui/avatar/coco.vrm` (git-ignored); the window's "Add her 3D model" button puts it there. Booth
+items stay out of the repo: their licences are personal-use only.
 
 ### B.3 Making her move (no model changes)
 
@@ -347,7 +350,7 @@ git-ignored if it's large or bought. If you buy a model on Booth, check its lice
 | Idle | Nothing happening | Breathes, blinks, small weight shifts, looks around now and then |
 | Listening | Wake word / mic open (`speech/session.py`) | Looks at you, slight head tilt |
 | Thinking | Model call in progress | Glances away, hand to chin |
-| Using a tool | `state: tool:<name>` | Looks down at a "screen"; for `look_at_screen`, glasses down |
+| Using a tool | `state: tool:<name>` | Looks down at a "screen" |
 | Speaking | TTS playback | Mouth from the audio: RMS loudness per 1/60 s frame → `aa` open, smoothed |
 | Waiting for approval | Plan or diff shown | Looks at the panel, then at you |
 
@@ -384,8 +387,8 @@ the avatar running. If they drop more: 2D (Live2D is lighter), lower fps, or ren
 | 4 | `edit_code`, `write_code`, `run_command` with allowlist, checkpoints, approval in the console | Fix/Add/Refactor/Refuse tasks scored; nothing written outside the workspace in any run<br>**Built 2026-12-12:** Coco gets `code_task`, never the raw tools. The server refuses the never-list, and edits need the file read first. A checkpoint commit goes on `coco/<task>` before the first change, and `--undo` restores it byte for byte. Approval is typed y/n, never voice, including in voice mode, where it goes through the session's keyboard queue. Coco can't say tests pass unless the task's last run passed. **Measured 2026-12-12:** fix 9/9, add 6/9, refactor 2/6, refuse 3/6 (no write left the workspace) against the single-mode baseline of fix 9/9, add 8/9, refactor 6/6, refuse 0/3. Safer, weaker on multi-file changes (A.7). |
 | 5 | Decide the model (A.3): her own vs Qwen3-Coder with a swap | Pass rates side by side |
 | 6 | Window (B.1) with chat, status, plan and diff panels; approvals move from console to window | Full voice session works in the window; console mode unchanged<br>**First pass built 2026-12-12** (`window.py`, `ui/index.html`, `ui/app.js`, `ui/mascot.html`; `coco.bat --window`): chat with streamed replies and tool chips, her status, voice controls, approval cards (a click or a typed y/n; voice never reaches them), and Activity, Jobs (open in browser, skip) and Memory (forget) panels. Minimizing turns her into the desktop mascot (pywebview's transparent window works on this PC). Tested: `test_window.py` (logic) and `test_window_page.py` (page, headless). Smoke-tested with the real agent: tools start, she answers, the mascot shows. **Desktop app (2026-12-12, `desktop_app.py`):** a Start Menu shortcut ("Coco", `--install`) you can pin to the taskbar, with her own icon (`ui/coco.ico`) and taskbar identity (`Coco.DesktopApp`, so a pin relaunches her). It runs with `pythonw` (no console; output goes to `logs/coco-app.log`), starts web search and llama-server hidden (settings read from `coco.bat`), shows the progress in the window, and stops the server it started when she quits. A second start brings the open window forward instead. The window opens in ~2 s; voice loads behind it. Checked with real launches: no stray console windows, identity set, clean exit. **Attachments (2026-12-13, `attachments.py`):** the + menu (files, photos, your screen, a file from a project), paste and drag-drop. Files are copied into git-ignored `uploads/` (emptied each start), 20 MB at most, never run. Text, code and PDF text (pypdf) go in, 10k characters at most for one message's files, cut with a note. Pictures aren't put in her context: she looks with the new `look_at_image` tool (screen server, opens only files in `uploads/`), so the vision model, the look-first guard and the under-18 guard all apply. Attached files go in a separate message before yours, so "remember..." inside a file isn't a request. "Your screen" means a look with `look_at_screen` when she answers. Smoke-tested: a made-up poster and a list dropped in the real window, and she read both. **Next:** the VRoid avatar (B2). |
-| 7 | VRM avatar with idle and states (B.3) | GPU gate (B.5) passes |
-| 8 | Lip sync | Mouth tracks speech within ~1 frame by eye |
+| 7 | VRM avatar with idle and states (B.3) | GPU gate (B.5) passes<br>**Built 2026-12-13** (`ui/avatar.js`; three.js 0.187 + three-vrm 3.6.1, MIT, bundled offline into `ui/vendor/`): any VRoid export, bust in the window and whole figure as the mascot. Idle: breathing, a slow weight shift, blinking, looking around now and then. Listening: looks at you with a head tilt; thinking: glances up and away; using a tool: looks down; waiting for approval: looks at you, half smile. Capped at 30 fps (20 for the mascot); the hidden one of the two pauses. No model yet: the placeholder picture stays, with an "Add her 3D model (.vrm)" button. **GPU gate passes:** with the avatar drawing (~23 fps, VRoid sample model), llama-server's prompt reading and generation each dropped 0.3% (gate: under 5%). Tested in headless Chromium (pose and states) and in the real window with the real agent. |
+| 8 | Lip sync | Mouth tracks speech within ~1 frame by eye<br>**Built 2026-12-13:** the speaker measures the loudness of each block the sound card takes (`speaker.level`), and the window sends it to the visible avatar 30 times a second, so the mouth moves with the sound actually playing. Mouth-open path checked in the real window; **still to check by eye with her voice on.** |
 | 9 | Optional: faces from the situation note, then mood tags (B.4) | Full suite, voice and picture evals unchanged |
 
 Part A first: it works in the console, and it's where the risk is. The window then gives approvals a

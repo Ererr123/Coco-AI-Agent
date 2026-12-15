@@ -57,7 +57,28 @@ function setState(state, detail) {
   $("statusText").textContent = text;
   $("status").querySelector(".pulse").classList.toggle("still", state === "idle");
   $("stopBtn").classList.toggle("shown", state === "speaking");
+  lastState = [state, detail];
+  if (avatar) avatar.setState(state, detail);
 }
+
+// ---------- her avatar (avatar.js): the 3D model when there is one, else the placeholder picture ----------
+let avatar = null, lastState = ["idle", ""];
+async function showAvatar(url) {
+  $("addModel").hidden = !!url;
+  if (!url) return;
+  try {
+    const { startAvatar } = await import("./avatar.js");
+    avatar = await startAvatar($("avatar3d"), url, { fps: 30, view: "bust" });
+    avatar.setState(...lastState);
+    $("avatar3d").hidden = false;
+    $("placeholder").hidden = true;
+  } catch (e) {
+    console.error(e);
+    $("addModel").hidden = false;
+    addActivity({ time: new Date().toLocaleTimeString(), what: "Her 3D model didn't load", detail: String(e.message || e) });
+  }
+}
+$("addModel").onclick = async () => { const url = await api().pick_avatar(); if (url) showAvatar(url); };
 
 // ---------- chat ----------
 const messages = $("messages");
@@ -134,6 +155,9 @@ window.coco = {
       try { handle(ev); } catch (e) { console.error(e, ev); }
     }
   },
+  mouth(v) { if (avatar) avatar.mouth(v); },     // Her voice's loudness, ~30 times a second while she talks
+  pause(p) { if (avatar) avatar.pause(p); },     // Minimized: the mascot draws her instead
+  frames() { return avatar ? avatar.frames : 0; },
 };
 function handle(ev) {
   switch (ev.type) {
@@ -365,6 +389,7 @@ function drawMemory(d) {
 window.addEventListener("pywebviewready", async () => {
   const info = await api().hello();
   showVoice(info.voice);
+  showAvatar(info.avatar);
   const projects = info.projects || [];
   $("pickProject").disabled = !projects.length;
   $("projectNote").textContent = projects.length ? `A file from ${projects.join(", ")}` : "No project set up yet (the workspace server)";

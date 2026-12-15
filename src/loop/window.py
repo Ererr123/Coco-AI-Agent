@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import threading
 import time
 import uuid
@@ -26,6 +27,68 @@ UI = LOOP / "ui"
 NO_TEXT = "(No message, just what's attached.)"   ## Sent with files alone
 TEXT_BATCH_S = 0.05      ## Streamed text reaches the page in batches this often, not one call per token
 SPEAKING_POLL_S = 0.2    ## How often her voice is checked for speaking / quiet
+AVATARS = UI / "avatar"  ## Her 3D model: avatar/coco.vrm (git-ignored), exported from VRoid Studio
+MOUTH_S = 1 / 30         ## Her mouth follows the voice's loudness this often while she talks
+
+
+def mouth_open(rms: float) -> float:
+    """The voice's loudness (RMS of what's playing) as how open her mouth is, 0..1. Quiet breaths stay shut."""
+    return round(min(1.0, max(0.0, (rms - 0.01) * 7)), 3)
+
+
+## The mascot on Windows. pywebview's transparent=True only clears the page's own background: the window behind it
+## stays an opaque grey box. A colour key (TransparencyKey) hides the box but also stops WebView2 getting any mouse
+## input, so she couldn't be clicked. Instead the window is cut to her shape: the page traces her outline and the
+## buttons a few times a second (mascot.html) and set_shape clips the window to it. Outside the shape is gone, clicks
+## included; inside, it's a normal window. The backdrop under her edges is dark, so they read as her ink outline.
+MASCOT_BACKDROP = (20, 16, 18)
+MAX_SHAPE_RECTS = 5000
+
+
+def mascot_backdrop(window) -> bool:
+    """Darkens the mascot window's own background (seen only at the cut edges). Harmless off Windows."""
+    try:
+        from System import Action
+        from System.Drawing import Color
+        form = window.native
+        form.Invoke(Action(lambda: setattr(form, "BackColor", Color.FromArgb(255, *MASCOT_BACKDROP))))
+        return True
+    except Exception:
+        return False
+
+
+def set_shape(window, rects) -> bool:
+    """Clips the window to the union of rects ([x, y, w, h] in window pixels). Nothing changes if rects is empty or
+    malformed (the window keeps its full box, so she's never lost), or off Windows."""
+    try:
+        boxes = [tuple(int(v) for v in r) for r in rects][:MAX_SHAPE_RECTS]
+        boxes = [(x, y, w, h) for x, y, w, h in boxes if w > 0 and h > 0]
+    except (TypeError, ValueError):
+        return False
+    if not boxes:
+        return False
+    try:
+        import ctypes
+        gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
+        hwnd = int(window.native.Handle.ToInt64())
+    except Exception:
+        return False
+    rgn = gdi.CreateRectRgn(0, 0, 0, 0)
+    for x, y, w, h in boxes:
+        part = gdi.CreateRectRgn(x, y, x + w, y + h)
+        gdi.CombineRgn(rgn, rgn, part, 2)   ## RGN_OR
+        gdi.DeleteObject(part)
+    if user.SetWindowRgn(hwnd, rgn, True):
+        return True                          ## Windows owns the region now
+    gdi.DeleteObject(rgn)
+    return False
+
+
+def avatar_url() -> str | None:
+    """Her model, as the page loads it (the window's local web server serves ui/). COCO_AVATAR names another
+    .vrm in ui/avatar/ (trying a sample model). None: no model yet, she's the placeholder picture."""
+    name = Path(os.environ.get("COCO_AVATAR") or "coco.vrm").name
+    return f"avatar/{name}" if (AVATARS / name).is_file() else None
 
 
 class Core:
@@ -344,6 +407,17 @@ class Api:
         self._app.to_window()
         return True
 
+    def mascot_shape(self, rects):
+        """The mascot page's outline of her and her buttons (see set_shape)."""
+        mascot = getattr(self._app, "mascot", None)
+        return set_shape(mascot, rects) if mascot is not None else False
+
+    def avatar(self):
+        return avatar_url()
+
+    def pick_avatar(self):
+        return self._app.pick_avatar()
+
 
 class App:
     def __init__(self, args, prepare=None, identify=None, icon: str | None = None):
@@ -383,6 +457,7 @@ class App:
         self.core.voice = voice
         self.post({"type": "voice", **self.voice_info()})
         threading.Thread(target=self._speaking_watch, daemon=True).start()
+        threading.Thread(target=self._mouth, daemon=True).start()
 
     ## ---------- events to the page ----------
     def post(self, event: dict) -> None:
@@ -431,6 +506,25 @@ class App:
                     self.core.idle_state()
             time.sleep(SPEAKING_POLL_S)
 
+    def _mouth(self) -> None:
+        """While she talks, her avatar's mouth gets the loudness of what's playing, straight from the sound card's
+        side (speaker.level), so it moves with the sound actually heard. Only the visible window gets it."""
+        voice, was_open = self.core.voice, False
+        while voice and not self.core.stopping.is_set():
+            speaking = not voice.speaker.idle.is_set()
+            if speaking or was_open:
+                value = mouth_open(voice.speaker.level) if speaking else 0.0
+                self._js(self.mascot if self.mascot_mode else self.main, f"coco.mouth({value})")
+                was_open = speaking
+            time.sleep(MOUTH_S if speaking else SPEAKING_POLL_S)
+
+    def _js(self, w, call: str) -> None:
+        if w is not None and w.events.loaded.is_set():
+            try:
+                w.evaluate_js(f"window.coco && {call.split('(')[0]} && {call}")
+            except Exception:
+                pass
+
     def voice_info(self) -> dict:
         voice = self.core.voice
         listener = voice.listener if voice else None
@@ -441,7 +535,7 @@ class App:
     def hello(self) -> dict:
         self.page_ready.set()
         return {"name": "Coco", "voice": self.voice_info(), "problems": self.problems,
-                "projects": [p["name"] for p in self.core.projects()]}
+                "projects": [p["name"] for p in self.core.projects()], "avatar": avatar_url()}
 
     ## ---------- attaching files ----------
     PICK_TYPES = {
@@ -449,6 +543,17 @@ class App:
         "files": ("All files (*.*)",),
         "project": ("All files (*.*)",),
     }
+
+    def pick_avatar(self) -> str | None:
+        """Choose her model (a .vrm exported from VRoid Studio): copied to ui/avatar/coco.vrm, then shown."""
+        import webview
+        paths = self.main.create_file_dialog(webview.FileDialog.OPEN, file_types=("VRM models (*.vrm)",)) or []
+        if not paths:
+            return None
+        AVATARS.mkdir(exist_ok=True)
+        shutil.copyfile(paths[0], AVATARS / "coco.vrm")
+        os.environ.pop("COCO_AVATAR", None)
+        return avatar_url()
 
     def pick_files(self, kind: str) -> list[dict]:
         """The native Open dialog. "project" starts in your first project; the files keep their place in it."""
@@ -504,11 +609,13 @@ class App:
         self.mascot = webview.create_window(
             "Coco (mascot)", url=str(UI / "mascot.html"), js_api=self._api, width=mw, height=mh, x=x, y=y,
             frameless=True, transparent=True, on_top=True, easy_drag=False, focus=False)
+        self.mascot.events.shown += lambda: mascot_backdrop(self.mascot)
         self.mascot.events.loaded += self._mascot_loaded
         self.mascot.events.closed += self.quit
         self.windows.append(self.mascot)
 
     def _mascot_loaded(self) -> None:
+        mascot_backdrop(self.mascot)
         if not self.mascot_mode:
             self.mascot.hide()
 
@@ -516,6 +623,8 @@ class App:
         if self.mascot_mode:
             return
         self.mascot_mode = True
+        self._js(self.main, "coco.pause(true)")   ## One avatar drawing at a time (the GPU is the model's)
+        self._js(self.mascot, "coco.pause(false)")
         self.main.hide()
         if self.mascot is None:
             self._make_mascot()
@@ -526,6 +635,8 @@ class App:
         if not self.mascot_mode:
             return
         self.mascot_mode = False
+        self._js(self.mascot, "coco.pause(true)")
+        self._js(self.main, "coco.pause(false)")
         if self.mascot is not None:
             self.mascot.hide()
         self.main.show()

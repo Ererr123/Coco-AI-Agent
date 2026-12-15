@@ -50,3 +50,12 @@ models/
 
 # Picture set for persona evals (some are nudes; re-downloadable with evals/picture_set.py download)
 src/loop/eval_data/
+
+# Her 3D model (VRoid export) and any sample models: big, and yours
+src/loop/ui/avatar/
+
+# VRoid projects, exports and Booth items anywhere (Booth licences are personal-use: never redistribute)
+*.vroid
+*.vroidcustomitem
+*.vrm
+*.xwear

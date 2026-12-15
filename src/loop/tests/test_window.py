@@ -23,6 +23,32 @@ def fake_turn(reply="Hi, Palmtree.", pieces=("Hi, ", "Palmtree.")):
     return run
 
 
+class AvatarTest(unittest.TestCase):
+    def test_mouth_opens_with_loudness_and_breaths_stay_shut(self):
+        self.assertEqual(window.mouth_open(0.0), 0.0)
+        self.assertEqual(window.mouth_open(0.008), 0.0)
+        self.assertGreater(window.mouth_open(0.08), window.mouth_open(0.04))
+        self.assertEqual(window.mouth_open(0.9), 1.0)
+
+    def test_model_url_only_when_the_file_is_there(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(window, "AVATARS", Path(tmp)):
+            with mock.patch.dict("os.environ", {"COCO_AVATAR": ""}):
+                self.assertIsNone(window.avatar_url())
+                (Path(tmp) / "coco.vrm").write_bytes(b"glTF")
+                self.assertEqual(window.avatar_url(), "avatar/coco.vrm")
+            with mock.patch.dict("os.environ", {"COCO_AVATAR": "..\\..\\sample.vrm"}):
+                (Path(tmp) / "sample.vrm").write_bytes(b"glTF")
+                self.assertEqual(window.avatar_url(), "avatar/sample.vrm")   ## A name, never a path
+
+    def test_mascot_shape_is_harmless_without_a_windows_form_or_a_shape(self):
+        class NotAForm:
+            native = None
+        self.assertFalse(window.mascot_backdrop(NotAForm()))      ## No form (or not Windows): she keeps her box
+        self.assertFalse(window.set_shape(NotAForm(), [[0, 0, 10, 10]]))
+        self.assertFalse(window.set_shape(NotAForm(), []))           ## No shape: never cut her window to nothing
+        self.assertFalse(window.set_shape(NotAForm(), [["x", 0]]))   ## Malformed from the page: ignored
+
+
 class CoreTest(unittest.TestCase):
     def make(self, run_turn=None):
         self.events = []

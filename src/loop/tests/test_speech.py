@@ -429,3 +429,19 @@ class TypedApproval(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MouthLevel(unittest.TestCase):
+    ## Her avatar's mouth follows the loudness of what the sound card just took (speaker.level)
+    def test_level_is_the_loudness_of_what_played(self):
+        import collections
+        import threading
+        from speech.speaker import Speaker
+        sp = Speaker.__new__(Speaker)   ## No device: only the callback
+        sp.buffer, sp.buffered, sp.buffer_lock = collections.deque([np.full(4, 0.5, np.float32)]), 4, threading.Lock()
+        sp.level = 0.0
+        out = np.zeros((8, 1), np.float32)
+        sp._callback(out, 8, None, None)
+        self.assertAlmostEqual(sp.level, 0.5, places=5)    ## Only the 4 samples played, not the silence after
+        sp._callback(out, 8, None, None)
+        self.assertEqual(sp.level, 0.0)                    ## Nothing left: mouth shut

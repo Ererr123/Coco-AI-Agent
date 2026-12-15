@@ -136,7 +136,7 @@ def check(case: Case, answer: str) -> list[str]:
 
 
 async def run(repeat: int, only: str | None):
-    worker = ss.VisionWorker(str(ROOT / "llama-b12321-bin-win-vulkan-x64" / "llama-server.exe"), str(ROOT / "logs"))
+    worker = ss.VisionWorker(str(ROOT / "llama-b13171-bin-win-vulkan-x64" / "llama-server.exe"), str(ROOT / "logs"))
     cases = [c for c in CASES if not only or only in c.id]
     results, times = [], []
     t = time.perf_counter()

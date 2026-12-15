@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <title>Coco (mascot)</title>
-<!-- The desktop mascot: a frameless, transparent, always-on-top window. Click her for the window; drag by the grip. -->
+<!-- The desktop mascot: a frameless, transparent, always-on-top window. Click her for the window; drag by the grip;
+     the buttons beside her talk now or open the window.
+     On Windows the window is cut to her shape (reshape() below, window.py set_shape), so nothing here may fade out
+     to transparent: no drop shadows or glows, which would be cut off at the edge of the shape. -->
 <style>
   :root { --raised: #2b2018; --line: #3a2c21; --text: #f1e4d1; --muted: #b09a83; --caramel: #c98a4b; }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
@@ -11,19 +14,17 @@
   .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
   .speech {
     max-width: 230px; margin: 0 10px 6px; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--caramel);
-    padding: 8px 12px; border-radius: 12px 12px 12px 4px; box-shadow: 0 8px 24px rgba(0,0,0,.45);
-    opacity: 0; transform: translateY(6px); transition: opacity .3s, transform .3s; pointer-events: none;
+    padding: 8px 12px; border-radius: 12px 12px 12px 4px; visibility: hidden; transform: translateY(6px); transition: transform .3s; pointer-events: none;
     display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
   }
-  .speech.shown { opacity: 1; transform: none; }
+  .speech.shown { visibility: visible; transform: none; }
   .figure { position: relative; cursor: pointer; }
-  .avatar { width: 180px; display: block; filter: drop-shadow(0 10px 16px rgba(0,0,0,.5)); animation: breathe 4s ease-in-out infinite; }
+  .avatar { width: 180px; display: block; animation: breathe 4s ease-in-out infinite; }
   @keyframes breathe { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-3px) } }
-  .glow { position: absolute; left: 50%; bottom: 2px; width: 130px; height: 16px; transform: translateX(-50%); border-radius: 50%;
-          background: radial-gradient(closest-side, rgba(201,138,75,.6), transparent); opacity: 0; transition: opacity .3s; }
-  .figure.active .glow { opacity: 1; }
-  .bar { position: absolute; top: 34%; left: -10px; display: flex; flex-direction: column; gap: 6px; opacity: 0; transition: opacity .2s; }
-  .figure:hover .bar { opacity: 1; }
+  .avatar3d { width: 220px; height: 400px; display: block; }
+  [hidden] { display: none !important; }
+  /* Always shown: the window is cut to her shape, so hovering empty space beside her can't reveal it */
+  .bar { position: absolute; top: 34%; left: -10px; display: flex; flex-direction: column; gap: 6px; z-index: 1; }
   .bar button, .bar .grip { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--raised);
                            color: var(--muted); font-size: 15px; display: grid; place-items: center; cursor: pointer; }
   .bar button:hover { color: var(--text); border-color: var(--caramel); }
@@ -39,15 +40,15 @@
       <button id="talk" title="Talk now">&#127908;</button>
       <button id="open" title="Open the window">&#9634;</button>
     </div>
-    <img class="avatar" src="coco-placeholder.svg" alt="Coco">
-    <span class="glow"></span>
+    <img class="avatar" id="placeholder" src="coco-placeholder.svg" alt="Coco">
+    <canvas class="avatar3d" id="avatar3d" hidden></canvas>
   </div>
 </div>
 <script>
   "use strict";
   const api = () => window.pywebview.api;
   const speech = document.getElementById("speech"), figure = document.getElementById("figure");
-  let text = "", hideTimer = null;
+  let text = "", hideTimer = null, avatar = null;
   function say(t, keep) {
     speech.textContent = t;
     speech.classList.toggle("shown", !!t);
@@ -61,10 +62,65 @@
         else if (ev.type === "text") { text += ev.text; say(text.trim(), true); }
         else if (ev.type === "reply_end") { say((ev.error ? "Something went wrong." : (ev.streamed ? text : ev.text || "")).trim()); }
         else if (ev.type === "approval") { say("I need you to approve something. Click me.", true); }
-        else if (ev.type === "state") { figure.classList.toggle("active", ["listening", "speaking", "thinking", "tool"].includes(ev.state)); }
+        else if (ev.type === "state") {
+          figure.classList.toggle("active", ["listening", "speaking", "thinking", "tool"].includes(ev.state));
+          if (avatar) avatar.setState(ev.state, ev.detail);
+        }
       }
     },
+    mouth(v) { if (avatar) avatar.mouth(v); },
+    pause(p) { if (avatar) avatar.pause(p); },
+    frames() { return avatar ? avatar.frames : 0; },
   };
+  // Her 3D model, whole figure, at a lower frame rate than the window (avatar.js); else the placeholder
+  window.addEventListener("pywebviewready", async () => {
+    const url = await api().avatar();
+    if (!url) return;
+    try {
+      const { startAvatar } = await import("./avatar.js");
+      avatar = await startAvatar(document.getElementById("avatar3d"), url, { fps: 20, view: "full", keepFrame: true });
+      document.getElementById("avatar3d").hidden = false;
+      document.getElementById("placeholder").hidden = true;
+    } catch (e) { console.error(e); }
+  });
+  // The window is cut to her shape (window.py, set_shape): her outline traced from what's drawn, the round buttons,
+  // and the speech bubble while it shows. Outside that the desktop shows through and takes the clicks.
+  const CELL = 2, trace = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  let lastShape = "";
+  function outline(el, rects) {   // Rows of drawn pixels, CELL px high
+    const r = el.getBoundingClientRect(), w = Math.ceil(r.width / CELL), h = Math.ceil(r.height / CELL);
+    if (!w || !h) return;
+    trace.canvas.width = w; trace.canvas.height = h;
+    trace.drawImage(el, 0, 0, w, h);
+    const a = trace.getImageData(0, 0, w, h).data;
+    for (let y = 0; y < h; y++) {
+      let x0 = -1;
+      for (let x = 0; x <= w; x++) {
+        const on = x < w && a[(y * w + x) * 4 + 3] > 96;
+        if (on && x0 < 0) x0 = x;
+        else if (!on && x0 >= 0) { rects.push([r.left + x0 * CELL, r.top + y * CELL, (x - x0) * CELL, CELL]); x0 = -1; }
+      }
+    }
+  }
+  function round(el, rects, corner) {   // A rounded box as rows: corner radius, default a circle
+    const r = el.getBoundingClientRect(), rad = Math.min(corner ?? Infinity, r.width / 2, r.height / 2);
+    for (let y = 0; y < r.height; y += CELL) {
+      const dy = Math.max(0, Math.max(rad - y, y + CELL - (r.height - rad))), inset = rad - Math.sqrt(Math.max(0, rad * rad - dy * dy));
+      rects.push([r.left + inset, r.top + y, r.width - 2 * inset, CELL]);
+    }
+  }
+  function reshape() {
+    if (document.hidden || !window.pywebview || !api().mascot_shape) return;
+    const rects = [], canvas = document.getElementById("avatar3d");
+    outline(canvas.hidden ? document.getElementById("placeholder") : canvas, rects);
+    for (const b of document.querySelectorAll(".bar > *")) round(b, rects);
+    if (speech.classList.contains("shown")) round(speech, rects, 12);
+    const d = devicePixelRatio || 1;
+    const px = rects.map(([x, y, w, h]) => [Math.floor(x * d), Math.floor(y * d), Math.ceil(w * d), Math.ceil(h * d)]);
+    const key = JSON.stringify(px);
+    if (px.length && key !== lastShape) { lastShape = key; api().mascot_shape(px); }
+  }
+  setInterval(reshape, 250);
   figure.onclick = () => api().to_window();
   document.getElementById("bar").onclick = e => e.stopPropagation();
   document.getElementById("open").onclick = () => api().to_window();

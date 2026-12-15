@@ -10,7 +10,9 @@
   <!-- Her stage -->
   <section class="stage">
     <div class="avatar-wrap">
-      <img class="avatar" src="coco-placeholder.svg" alt="Coco">
+      <img class="avatar" id="placeholder" src="coco-placeholder.svg" alt="Coco">
+      <canvas class="avatar3d" id="avatar3d" hidden></canvas>
+      <button class="add-model" id="addModel" hidden title="Export her from VRoid Studio as a .vrm file, then pick it here">Add her 3D model (.vrm)</button>
     </div>
     <div class="status" id="status"><span class="pulse"></span><span id="statusText">Starting…</span></div>
     <div class="voice" id="voiceControls">

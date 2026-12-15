@@ -100,6 +100,7 @@ class Speaker:
         self.buffered = 0            ## Samples in self.buffer
         self.buffer_lock = threading.Lock()
         self.heartbeat = time.monotonic()   ## Last time the sound card asked for audio
+        self.level = 0.0             ## Loudness (RMS) of the audio the sound card just took: her avatar's mouth
         self.stream = None
         self._open()                 ## Raises if there's no output device at all
         self.timings = []            ## (sentence, seconds to synthesize, seconds of audio): for measuring
@@ -136,6 +137,7 @@ class Speaker:
                 self.buffer.clear()
                 self.buffered = 0
             self.pending = 0
+            self.level = 0.0
             self.idle.set()
 
     def wait(self, timeout: float | None = None) -> bool:
@@ -172,6 +174,7 @@ class Speaker:
                 filled += n
                 self.buffered -= n
         out[filled:] = 0
+        self.level = float(np.sqrt(np.mean(np.square(out[:filled])))) if filled else 0.0
 
     def _synth_loop(self) -> None:
         while True:

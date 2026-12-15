@@ -742,7 +742,7 @@ def call_model(messages: list[dict], tools: list[dict], on_text=None) -> ModelRe
     ## One model call. With on_text, the reply streams: text is passed on as it arrives and
     ## tool calls are assembled from their pieces. Same result either way, so evals can skip streaming.
     kwargs = dict(model=MODEL, messages=messages, tools=tools, tool_choice="auto",
-                  max_tokens=1024,  ## Hard cap on how long any single model response can be
+                  max_tokens=3072,  ## Hard cap on how long any single model response can be: room for a long description
                   temperature=TEMPERATURE, extra_body=SAMPLING)
     if on_text is None:
         try:
