@@ -78,14 +78,15 @@
     if (!url) return;
     try {
       const { startAvatar } = await import("./avatar.js");
-      avatar = await startAvatar(document.getElementById("avatar3d"), url, { fps: 20, view: "full", keepFrame: true });
+      avatar = await startAvatar(document.getElementById("avatar3d"), url,
+                                 { fps: 20, view: "full", keepFrame: true, pixelRatio: Math.min(3, 2 * (devicePixelRatio || 1)) });
       document.getElementById("avatar3d").hidden = false;
       document.getElementById("placeholder").hidden = true;
     } catch (e) { console.error(e); }
   });
   // The window is cut to her shape (window.py, set_shape): her outline traced from what's drawn, the round buttons,
   // and the speech bubble while it shows. Outside that the desktop shows through and takes the clicks.
-  const CELL = 2, trace = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const CELL = 1, trace = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   let lastShape = "";
   function outline(el, rects) {   // Rows of drawn pixels, CELL px high
     const r = el.getBoundingClientRect(), w = Math.ceil(r.width / CELL), h = Math.ceil(r.height / CELL);

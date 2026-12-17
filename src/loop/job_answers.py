@@ -361,11 +361,31 @@ def personal_answer(label: str, kind: str, profile: dict, options: list[str] | N
     so (applied_here, filled in by the server for this company). An opt-in box is left unticked."""
     if kind == "file":
         return None
+    if options and (where := residence_choice(options, profile)):
+        return where
     result = _personal(label, kind, profile)
     if result and result["value"] and kind in ("select", "radio", "checkbox", "combobox") and options:
         choice = pick_option(result["value"], options)
         return {**result, "value": choice} if choice else None
     return result
+
+
+NOT_RESIDENT = re.compile(r"\b(?:do not|don.?t|not a|am not a)\s+(?:reside|live|resident)\w*\s+(?:in|of)\s+(?:the state of\s+)?"
+                          r"([A-Z][a-z]+(?: [A-Z][a-z]+)?)")
+
+
+def residence_choice(options: list[str], profile: dict) -> dict | None:
+    """A choice between "I reside in <state> and acknowledge ..." and "I don't reside in <state>" (the Massachusetts
+    lie detector notice, 2026-12-17): a fact about where you live, from `state` in profile.md. Living there, the
+    answer is an acknowledgment you sign, so it stays yours."""
+    for o in options:
+        m = NOT_RESIDENT.search(o.replace("\u2019", "'"))
+        if m:
+            home = jf.STATES.get((known(profile, "state") or "").strip().upper(), (known(profile, "state") or "").strip())
+            if home and home.lower() != m.group(1).lower():
+                return {"value": o, "why": f"you live in {home}, not {m.group(1)} (state in profile.md)"}
+            return None
+    return None
 
 
 def _personal(label: str, kind: str, profile: dict) -> dict | None:

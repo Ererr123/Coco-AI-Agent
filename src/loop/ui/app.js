@@ -194,6 +194,7 @@ function handle(ev) {
     case "approval_done": approvalDone(ev); break;
     case "activity": addActivity(ev); break;
     case "notice": addMsg("coco", md(ev.text)); scrollDown(); if ($("jobsBody").offsetParent) loadJobs(); break;   // Her job alerts (window.needs_you)
+    case "jobs-updated": if ($("jobsBody").offsetParent) loadJobs(); break;   // An email check finished (job_tracker.py)
     case "problem": banner(ev.text); break;
     case "voice": showVoice(ev); break;
     case "voice_status": $("voiceLine").textContent = ev.text; addActivity({ time: new Date().toLocaleTimeString(), what: "Voice", detail: ev.text }); break;
@@ -349,7 +350,7 @@ function addActivity(ev) {
 function jobRow(j, actions, note) {
   const fit = Number(j.fit || 0);
   return `<div class="row"><div class="fit ${fit >= 9 ? "hi" : ""}">${esc(j.fit)}</div>
-    <div><div class="t">${esc(j.title)}</div><div class="s">${esc(j.company)} · ${esc(j.ats)} · ${esc(j.resume)} resume${j.locations ? " · " + esc(j.locations) : ""}</div>${note ? `<div class="s">${esc(note)}</div>` : ""}</div>
+    <div><div class="t">${esc(j.title)}${j.favored ? ' <span class="tag local">your area</span>' : ""}</div><div class="s">${esc(j.company)} · ${esc(j.ats)} · ${esc(j.resume)} resume${j.locations ? " · " + esc(j.locations) : ""}</div>${note ? `<div class="s">${esc(note)}</div>` : ""}</div>
     <div class="acts">${actions}</div></div>`;
 }
 async function loadJobs() {
@@ -380,8 +381,8 @@ async function loadJobs() {
     <div class="rows">${d.fill.map(j => jobRow(j, `<button class="btn primary" data-open="${esc(j.id)}">Open in browser</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None right now.</div>'}</div>
     <h3>Do these yourself <span class="tag">need an account on their site</span></h3>
     <div class="rows">${d.yourself.slice(0, 30).map(j => jobRow(j, `<button class="btn" data-open="${esc(j.id)}">Open</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None.</div>'}</div>
-    <h3>Sent</h3>
-    <div class="rows">${d.sent.map(r => `<div class="row"><div class="fit">${esc(r.fit)}</div><div><div class="t">${esc(r.title)}</div><div class="s">${esc(r.company)} · ${esc(r.time.replace("T", " "))}</div></div><div class="acts"><span class="tag">sent</span></div></div>`).join("") || '<div class="empty">Nothing yet.</div>'}</div>`;
+`;
+  (body.querySelector(".setup") || body.firstElementChild).insertAdjacentHTML(d.connected ? "beforebegin" : "afterend", appliedBlock(d));
   body.querySelectorAll("[data-open]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().open_job(b.dataset.open); } finally { b.disabled = false; } });
   body.querySelectorAll("[data-skip]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().skip_job(b.dataset.skip); } finally { b.disabled = false; } loadJobs(); });
   body.querySelectorAll("[data-answer]").forEach(b => b.onclick = async () => {
@@ -391,7 +392,15 @@ async function loadJobs() {
     try { await api().answer_question(box.dataset.label, field.value); } finally { b.disabled = false; }
     loadJobs();
   });
+  body.querySelectorAll("[data-clear]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api().clear_question(b.closest(".ask").dataset.label); } finally { b.disabled = false; }
+    loadJobs();
+  });
   body.querySelectorAll("[data-applied]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().mark_applied(b.dataset.applied); } finally { b.disabled = false; } loadJobs(); });
+  body.querySelectorAll("[data-stage]").forEach(s => s.onchange = async () => { s.disabled = true; try { await api().set_stage(s.dataset.stage, s.value); } finally { s.disabled = false; } loadJobs(); });
+  const check = $("checkEmail");
+  if (check) check.onclick = async () => { check.disabled = true; check.textContent = "Checking..."; await api().check_email(); };
   const start = $("startApplying");
   if (start) start.onclick = async () => { start.disabled = true; await api().start_applying(); setTimeout(loadJobs, 1500); };
   const copy = $("copyKey");
@@ -399,6 +408,26 @@ async function loadJobs() {
     try { await navigator.clipboard.writeText(d.key); copy.textContent = "Copied"; }
     catch { copy.textContent = "Select the key and press Ctrl+C"; }
   };
+}
+
+// Every application and where it stands: hers and the ones found in your email (job_tracker.py)
+function appliedBlock(d) {
+  const apps = d.applied || [];
+  const count = s => apps.filter(a => a.stage === s).length;
+  const summary = d.stages.filter(count).map(s => `<span class="tag stage ${s}">${s} ${count(s)}</span>`).join(" ");
+  const last = d.email.last ? `email checked ${esc(d.email.last.replace("T", " ").slice(0, 16))}` : "email not checked yet";
+  const row = a => {
+    const latest = a.events.length ? a.events[a.events.length - 1] : null;
+    const opts = d.stages.map(s => `<option ${s === a.stage ? "selected" : ""}>${s}</option>`).join("");
+    return `<div class="row app"><div><div class="t">${esc(a.title || "(role not named)")}</div>
+      <div class="s">${esc(a.company)} · applied ${esc(a.applied.slice(0, 10))}${a.source === "email" ? " · found in your email" : ""}${a.quiet ? " · no reply yet" : ""}</div>
+      ${latest && latest.subject ? `<div class="s" title="${esc(a.events.map(e => `${e.at.slice(0, 10)} ${e.stage}: ${e.subject || "(you)"}`).join("\n"))}">Last: ${esc(latest.subject)}</div>` : ""}</div>
+      <div class="acts"><select class="stage ${esc(a.stage)}" data-stage="${esc(a.key)}">${opts}</select></div></div>`;
+  };
+  return `<h3>Applied (${apps.length}) <span class="tag">${last}</span>
+      <button class="btn" id="checkEmail" ${d.email.checking ? "disabled" : ""}>${d.email.checking ? "Checking..." : "Check email"}</button></h3>
+    ${summary ? `<div class="acts" style="margin-bottom:8px">${summary}</div>` : ""}
+    <div class="rows">${apps.map(row).join("") || '<div class="empty">Nothing yet.</div>'}</div>`;
 }
 
 // Her questions waiting on you, once each even if several jobs ask it: answered here, remembered for every form
@@ -418,7 +447,7 @@ function askBlock(d) {
         ? `<select>${["", ...q.options.filter(o => o && !/^select/i.test(o))].map(o => `<option>${esc(o)}</option>`).join("")}</select><button class="btn primary" data-answer>Save</button>`
         : `<input type="text" placeholder="Your answer"><button class="btn primary" data-answer>Save</button>`;
     return `<div class="ask" data-label="${esc(q.label)}"><div class="t">${esc(q.label)}</div>
-      <div class="s">${esc([...new Set(q.jobs)].join(", "))}</div><div class="acts">${input}</div></div>`;
+      <div class="s">${esc([...new Set(q.jobs)].join(", "))}</div><div class="acts">${input}<button class="btn" data-clear title="Remove this question. Jobs waiting only on it go back in her queue.">Clear</button></div></div>`;
   }).join("")}</div>`;
 }
 

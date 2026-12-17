@@ -1,8 +1,11 @@
 """
 Finds new-grad jobs for the user (docs/phase-11-job-applications.md, step 2).
 
-Source: the SimplifyJobs New-Grad-Positions list on GitHub (a community-kept list, one JSON file, each
-job with a direct employer link). Not Jobright or newgrad-jobs.com: Jobright's terms ban bots.
+Sources:
+  - the SimplifyJobs New-Grad-Positions list on GitHub (a community-kept list, one JSON file, each job with a
+    direct employer link), and vanshb03/New-Grad-2027 (same format; duplicates of one job are kept once)
+  - local employers' own job boards for your favored places (job_boards.py, job_data/boards.txt), if any
+Not Jobright or newgrad-jobs.com: Jobright's terms ban bots.
 
 Filters come from job_data/profile.md (git-ignored). Each job that passes goes into job_data/jobs.csv
 once, with the resume to send (AI or SWE) and the application system it uses (Greenhouse, Workday...),
@@ -11,6 +14,7 @@ so later steps know which ones Coco can fill. Nothing here applies to anything.
     python job_finder.py            pull the list, add new matches to jobs.csv, print a summary
     python job_finder.py --offline  use the last downloaded copy
     python job_finder.py --dry-run  show what would be added, change nothing
+    python job_finder.py --no-boards  skip the local job boards (they take a few minutes)
 """
 import argparse
 import csv
@@ -27,6 +31,8 @@ from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "job_data"
 LISTINGS_URL = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"
+MORE_LISTINGS = [("https://raw.githubusercontent.com/vanshb03/New-Grad-2027/dev/.github/scripts/listings.json",
+                  "listings-vanshb03.json")]
 MAX_AGE_HOURS = 6       ## The list is updated through the day; don't re-download more often than this
 UNANSWERED = "?"
 
@@ -63,11 +69,11 @@ def items(value: str | None) -> list[str]:
     return [] if not value or value == UNANSWERED else [v.strip() for v in value.split(";") if v.strip()]
 
 
-def fetch_listings(offline: bool = False, cache: Path = DATA / "listings.json") -> list[dict]:
+def fetch_listings(offline: bool = False, cache: Path = DATA / "listings.json", url: str = LISTINGS_URL) -> list[dict]:
     fresh = cache.exists() and time.time() - cache.stat().st_mtime < MAX_AGE_HOURS * 3600
     if not offline and not fresh:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        req = urllib.request.Request(LISTINGS_URL, headers={"User-Agent": "job-finder"})
+        req = urllib.request.Request(url, headers={"User-Agent": "job-finder"})
         with urllib.request.urlopen(req, timeout=60) as r:
             body = r.read()
         json.loads(body)  ## Don't replace a good copy with a broken download
@@ -75,6 +81,45 @@ def fetch_listings(offline: bool = False, cache: Path = DATA / "listings.json") 
     if not cache.exists():
         raise SystemExit("No downloaded list yet: run without --offline first.")
     return json.loads(cache.read_text(encoding="utf-8"))
+
+
+## Other lists' names for the SimplifyJobs categories
+CATEGORY_NAMES = {"software engineering": "Software", "data science, ai & machine learning": "AI/ML/Data",
+                  "quantitative finance": "Quant", "product management": "Product", "hardware engineering": "Hardware"}
+
+
+def same_categories(job: dict) -> dict:
+    """A job from another list with SimplifyJobs' category names; one with none gets one from its title."""
+    cat = job.get("category")
+    job["category"] = CATEGORY_NAMES.get((cat or "").lower(), cat) or (
+        "AI/ML/Data" if AI_TITLE.search(job.get("title", "")) else "Software" if SWE_TITLE.search(job.get("title", "")) else "")
+    return job
+
+
+SHORT_LINKS = ("go.vansh.nyc",)   ## vanshb03's list links through its own short links
+
+
+def expand_link(url: str) -> str:
+    """A list's short link as the posting it leads to (so the application system shows); the link itself if that fails."""
+    if not any(f"//{h}/" in url for h in SHORT_LINKS):
+        return url
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "job-finder"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.geturl()
+    except Exception:
+        return url
+
+
+def first_of_each(listings: list[dict]) -> list[dict]:
+    """One copy of each job when lists overlap (the same id or link): the first list's, SimplifyJobs'."""
+    seen, out = set(), []
+    for j in listings:
+        keys = {("id", j.get("id")), ("url", j.get("url"))}
+        if not keys & seen:
+            out.append(j)
+        seen |= keys
+    return out
 
 
 def ats_of(url: str) -> str:
@@ -98,7 +143,8 @@ def why_not(job: dict, profile: dict, now: float) -> str | None:
     cats = items(profile.get("categories"))
     if cats and job.get("category") not in cats:
         return f"category {job.get('category')}"
-    days = profile.get("posted_within_days", "")
+    local = favored(job.get("locations") or [], profile)
+    days = profile.get("favor_posted_within_days" if local else "posted_within_days", "") or profile.get("posted_within_days", "")
     if days.isdigit() and now - (job.get("date_posted") or 0) > int(days) * 86400:
         return "too old"
     title = job.get("title", "")
@@ -116,7 +162,7 @@ def why_not(job: dict, profile: dict, now: float) -> str | None:
     if job.get("sponsorship") == "Does Not Offer Sponsorship" and profile.get("need_sponsorship_now", "").lower() == "yes":
         return "no sponsorship"
     places = items(profile.get("locations"))
-    if places and "any" not in {p.lower() for p in places}:
+    if places and "any" not in {p.lower() for p in places} and not local:
         if not any(place_matches(p, loc) for p in places for loc in job.get("locations") or []):
             return "location"
     return None
@@ -147,7 +193,31 @@ def place_matches(place: str, loc: str) -> bool:
     if code in STATES:
         return (bool(re.search(rf",\s*{code}(,\s*(USA|US|United States))?$", loc))
                 or loc.lower() == STATES[code].lower() or CITY_STATE.get(loc) == code)
-    return place.lower() in loc.lower()
+    return bool(re.search(rf"(?<![a-z]){re.escape(place)}(?![a-z])", loc, re.I))   ## "Shelbyville" isn't "Shelbyvilleton, OH"
+
+
+def favored(locations: list[str] | str, profile: dict) -> bool:
+    """Whether any of a job's locations is one of the profile's favored places (favor_locations: "Shelbyville",
+    "Springfield, IL"). Those jobs rank higher, get favor_bonus toward min_fit, and may be older
+    (favor_posted_within_days); job_boards.py looks for them on local employers' own boards."""
+    places = items(profile.get("favor_locations"))
+    if isinstance(locations, str):
+        locations = locations.split(";")
+    return any(place_matches(p, loc) for p in places for loc in locations if loc.strip())
+
+
+def weighted_fit(row: dict, profile: dict) -> float:
+    """The fit a job is ranked and judged by: its rating, plus favor_bonus in a favored place."""
+    try:
+        fit = float(row.get("fit") or 0)
+    except ValueError:
+        fit = 0.0
+    if fit and favored(row.get("locations") or "", profile):
+        try:
+            fit += float(profile.get("favor_bonus") or 0)
+        except ValueError:
+            pass
+    return fit
 
 
 def row(job: dict, now: float) -> dict:
@@ -251,13 +321,29 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     p.add_argument("--offline", action="store_true", help="use the last downloaded list")
     p.add_argument("--dry-run", action="store_true", help="show what would be added; don't write jobs.csv")
+    p.add_argument("--no-boards", action="store_true", help="skip the local employers' job boards")
     args = p.parse_args()
     profile = load_profile()
     listings = fetch_listings(args.offline)
+    for url, name in MORE_LISTINGS:
+        try:
+            listings += [same_categories(j) for j in fetch_listings(args.offline, DATA / name, url)]
+        except (OSError, ValueError, SystemExit) as e:
+            print(f"  {name}: not read ({type(e).__name__}), skipped.")
+    if not args.no_boards and not args.offline:
+        import job_boards
+        boards = job_boards.read_boards()
+        if boards:
+            print(f"Checking {len(boards)} local job boards...")
+            listings += job_boards.fetch(boards, profile, log=lambda m: print(m))
+    listings = first_of_each(listings)
     queue_path = DATA / "jobs.csv"
     queue = read_queue(queue_path)
     now = time.time()
     new, left_out, skipped = update(listings, profile, queue, now)
+    for r in new + queue:
+        if r["status"] == "new" and (url := expand_link(r["url"])) != r["url"]:
+            r["url"], r["ats"] = url, ats_of(url)
     if not args.dry_run:
         write_queue(queue_path, queue + new)
 

@@ -17,6 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import job_apply_server as srv  # noqa: E402
 import job_finder as jf  # noqa: E402
+import job_tracker  # noqa: E402
 
 
 def matches(row: dict, company: str, title: str) -> bool:
@@ -40,16 +41,19 @@ def build_server(data: Path, open_url=webbrowser.open) -> MCPServer:
         except OSError as e:
             raise ToolError(f"No job list yet ({e.strerror or e}): job_finder.py and job_fit.py make it.") from None
 
-    @server.tool(description="The user's job applications: what was sent (recent first), what's waiting for the user, "
-                             "and how many good matches are ready.")
-    def job_applications(days: int = 14) -> str:
-        rows, log = queue(), desk.log()
-        since = datetime.now() - timedelta(days=max(1, days))
-        sent = [r for r in reversed(log) if when(r) and when(r) >= since]
+    @server.tool(description="The user's job applications and where each stands (applied, assessment, interview, "
+                             "offer, rejected; kept up to date from their email), what's waiting for the user, and "
+                             "how many good matches are ready.")
+    def job_applications(days: int = 30) -> str:
+        rows = queue()
+        since = (datetime.now() - timedelta(days=max(1, days))).isoformat()
+        apps = [a for a in job_tracker.entries(data) if a["applied"] >= since[:16]]
         needs = [r for r in rows if r["status"] == srv.NEEDS_YOU]
         ready = [r for r in rows if r["status"] == "ready"]
-        lines = [f"Sent in the last {days} days: {len(sent)}"]
-        lines += [f"- {r['time'][:10]}: {r['title']} at {r['company']}" for r in sent[:25]]
+        stages = ", ".join(f"{s} {n}" for s in job_tracker.STAGES if (n := sum(a["stage"] == s for a in apps)))
+        lines = [f"Applied in the last {days} days: {len(apps)}" + (f" ({stages})" if apps else "")]
+        lines += [f"- {a['applied'][:10]}: {a['title'] or '(role not named)'} at {a['company']}: {a['stage']}"
+                  + (" (no reply in a month)" if a["quiet"] else "") for a in apps[:30]]
         lines.append(f"Needs the user (she couldn't finish alone): {len(needs)}")
         lines += [f"- {r['title']} at {r['company']} ({r['note']})" for r in needs[:10]]
         fillable = sum(r["ats"] in jf.FILLABLE for r in ready)

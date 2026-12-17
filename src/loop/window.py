@@ -15,11 +15,13 @@ import json
 import os
 import queue
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 LOOP = Path(__file__).resolve().parent
@@ -29,6 +31,9 @@ TEXT_BATCH_S = 0.05      ## Streamed text reaches the page in batches this often
 SPEAKING_POLL_S = 0.2    ## How often her voice is checked for speaking / quiet
 AVATARS = UI / "avatar"  ## Her 3D model: avatar/coco.vrm (git-ignored), exported from VRoid Studio
 MOUTH_S = 1 / 30         ## Her mouth follows the voice's loudness this often while she talks
+EMAIL_CHECK_HOURS = 3      ## How often your job emails are checked while the app runs (job_tracker.py)
+FIND_JOBS_HOURS = 24       ## How often she looks for new jobs and rates them (job_finder.py, job_fit.py)
+FIND_TIMEOUT_S = {"job_finder.py": 20 * 60, "job_fit.py": 3 * 3600}
 
 
 def mouth_open(rms: float) -> float:
@@ -107,6 +112,8 @@ class Core:
         self.muted = False
         self.data_dir = data_dir
         self._approvals: dict[str, dict] = {}
+        self._email_busy = threading.Lock()   ## One email check at a time (job_tracker.py)
+        self._find_busy = threading.Lock()    ## One job search at a time (find_jobs)
         self._outgoing: dict[str, tuple] = {}   ## key -> (your text, attachments.compose's message, how many)
         self._lock = threading.Lock()
         self.stopping = threading.Event()
@@ -303,6 +310,7 @@ class Core:
     def jobs(self) -> dict:
         import job_apply_server
         import job_finder as jf
+        import job_tracker
         try:
             desk = self._desk()
             queue_rows, log = desk.queue(), desk.log()
@@ -312,9 +320,10 @@ class Core:
         except Exception as e:   ## No job_data yet: the panel says so
             return {"error": f"{type(e).__name__}: {e}"}
         def row(r):
-            return {k: r.get(k, "") for k in ("id", "company", "title", "fit", "ats", "resume", "locations", "url", "note")}
+            return {**{k: r.get(k, "") for k in ("id", "company", "title", "fit", "ats", "resume", "locations", "url", "note")},
+                    "favored": jf.favored(r.get("locations", ""), p)}
         ready = [r for r in queue_rows if r["status"] == "ready"]
-        ready.sort(key=lambda r: -job_apply_server.num(r, "fit", 0))
+        ready.sort(key=lambda r: (jf.weighted_fit(r, p), r.get("posted", "")), reverse=True)   ## Favored places count favor_bonus more
         auto = (p.get("auto_submit") or "").strip().lower() in ("yes", "y", "true")
         return {"status": status, "wait": nxt.get("wait"), "auto": auto,
                 "connected": (desk.data / "extension_seen.txt").exists(),
@@ -324,7 +333,8 @@ class Core:
                 "questions": desk.questions(),
                 "fill": [row(r) for r in ready if r["ats"] in jf.FILLABLE],
                 "yourself": [row(r) for r in ready if r["ats"] not in jf.FILLABLE],
-                "sent": [{k: r.get(k, "") for k in ("time", "company", "title", "fit")} for r in reversed(log)][:20]}
+                "applied": job_tracker.entries(desk.data), "stages": job_tracker.STAGES,
+                "email": {"checking": self._email_busy.locked(), "last": job_tracker.load(desk.data).get("last_check", "")}}
 
     def start_applying(self) -> dict:
         """Opens the best ready job in your browser, marked for Coco: the extension fills it, submits it if it's
@@ -385,6 +395,90 @@ class Core:
             return {"ok": False}
         webbrowser.open(row["url"])
         self.activity("Opened a job", f"{row['company']}: {row['title']}")
+        return {"ok": True}
+
+    def clear_question(self, label: str) -> dict:
+        """A question in Jobs → Needs you you'd rather not answer there (see Desk.clear_question)."""
+        return {"ok": True, **self._desk().clear_question(label)}
+
+    def set_stage(self, key: str, stage: str) -> dict:
+        """You moved an application along yourself (Jobs → Applied)."""
+        import job_tracker
+        return {"ok": job_tracker.set_stage(self._desk().data, key, stage)}
+
+    def check_email(self, quiet: bool = False) -> dict:
+        """Reads new application emails in the background (job_tracker.py) and says what moved. quiet: the
+        timed check, which says nothing when nothing changed or Gmail isn't connected."""
+        if not self._email_busy.acquire(blocking=False):
+            return {"ok": False, "busy": True}
+
+        def run():
+            import job_tracker
+            try:
+                out = job_tracker.check(self._desk().data)
+            except Exception as e:
+                out = {"error": f"{type(e).__name__}: {e}"}
+            finally:
+                self._email_busy.release()
+            if "error" in out:
+                if not quiet:
+                    self.push({"type": "notice", "text": f"Couldn't check your email: {out['error']}"})
+                self.activity("Email check failed", out["error"][:120])
+            elif out["changes"]:
+                self.push({"type": "notice", "text": "From your email: " + "; ".join(f"**{c}**" for c in out["changes"][:8])
+                           + (f" and {len(out['changes']) - 8} more" if len(out["changes"]) > 8 else "")
+                           + ". It's all under **Jobs → Applied**."})
+                self.activity("Email check", f"{len(out['changes'])} update(s)")
+            elif not quiet:
+                self.activity("Email check", f"{out['read']} email(s), nothing new")
+            self.push({"type": "jobs-updated"})
+            if out.get("more"):   ## More than one check's worth (the first one, after a long break): keep going
+                threading.Timer(5, lambda: self.check_email(quiet=True)).start()
+        threading.Thread(target=run, daemon=True).start()
+        return {"ok": True}
+
+    def find_jobs(self) -> dict:
+        """Looks for new jobs and rates them (job_finder.py, then job_fit.py), each in its own process so the window
+        stays quick, then says what's new and ready. Notes the time in job_data/last_find.txt."""
+        if not self._find_busy.acquire(blocking=False):
+            return {"ok": False, "busy": True}
+
+        def run():
+            import job_finder as jf
+            import job_writer
+            try:
+                desk = self._desk()
+                before = {r["id"] for r in desk.queue() if r["status"] == "ready"}
+                self.activity("Looking for jobs", "the lists and your local job boards")
+                for script in ("job_finder.py", "job_fit.py"):
+                    try:
+                        r = subprocess.run([sys.executable, str(LOOP / script)], cwd=LOOP, capture_output=True, text=True,
+                                           encoding="utf-8", errors="replace", timeout=FIND_TIMEOUT_S[script],
+                                           **job_writer.NO_WINDOW)
+                        failed = r.returncode != 0 and (r.stderr or r.stdout).strip().splitlines()[-1:]
+                    except subprocess.TimeoutExpired:
+                        failed = ["took too long"]
+                    if failed:
+                        self.activity(f"{script} failed", failed[0][:160])
+                        if script == "job_finder.py":
+                            return
+                (desk.data / "last_find.txt").write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
+                p = desk.profile()
+                new = [r for r in desk.queue() if r["status"] == "ready" and r["id"] not in before]
+                local = [r for r in new if jf.favored(r.get("locations", ""), p)]
+                if new:
+                    best = sorted(new, key=lambda r: -jf.weighted_fit(r, p))[:3]
+                    self.push({"type": "notice", "text": f"Found **{len(new)}** new job(s) worth a look"
+                               + (f", **{len(local)}** in your area" if local else "") + ". Best: "
+                               + "; ".join(f"**{r['title']}** at {r['company']} ({r['fit']})" for r in best)
+                               + ". They're in **Jobs**."})
+                self.activity("Job search done", f"{len(new)} new ready, {len(local)} in your area")
+                self.push({"type": "jobs-updated"})
+            except Exception as e:
+                self.activity("Job search failed", f"{type(e).__name__}: {e}"[:160])
+            finally:
+                self._find_busy.release()
+        threading.Thread(target=run, daemon=True).start()
         return {"ok": True}
 
     def skip_job(self, job_id: str, reason: str = "skipped in the window") -> dict:
@@ -462,6 +556,15 @@ class Api:
 
     def skip_job(self, job_id):
         return self._app.core.skip_job(job_id)
+
+    def set_stage(self, key, stage):
+        return self._app.core.set_stage(key, stage)
+
+    def clear_question(self, label):
+        return self._app.core.clear_question(label)
+
+    def check_email(self):
+        return self._app.core.check_email()
 
     def start_applying(self):
         return self._app.core.start_applying()
@@ -634,6 +737,28 @@ class App:
         return [self.core.tray.add_file(path, project=self.core.project_of(path)) for path in paths]
 
     ## ---------- startup ----------
+    def _email_checks(self) -> None:
+        """Your applications' email, checked a few minutes after she starts (her model is loading) and every
+        EMAIL_CHECK_HOURS after that, while the app runs."""
+        wait = 180
+        while not self.core.stopping.wait(wait):
+            self.core.check_email(quiet=True)
+            wait = EMAIL_CHECK_HOURS * 3600
+
+    def _daily_jobs(self) -> None:
+        """A job search when the last one is FIND_JOBS_HOURS old (or there's none), checked hourly while the app
+        runs. The first check waits 10 minutes: her model loads and the email check goes first."""
+        wait = 600
+        while not self.core.stopping.wait(wait):
+            wait = 3600
+            try:
+                last = (self.core._desk().data / "last_find.txt").read_text(encoding="utf-8").strip()
+                due = datetime.now() - datetime.fromisoformat(last) >= timedelta(hours=FIND_JOBS_HOURS)
+            except (OSError, ValueError):
+                due = True
+            if due:
+                self.core.find_jobs()
+
     def _start_agent(self) -> None:
         import agent
         import code_worker
@@ -760,6 +885,8 @@ class App:
                                                                         on_applied=lambda *a: self.core.applied(*a))
         except Exception:
             self._jobs_server = None
+        threading.Thread(target=self._email_checks, daemon=True).start()
+        threading.Thread(target=self._daily_jobs, daemon=True).start()
         self._agent_thread = threading.Thread(target=self._start_agent, daemon=True)
         self._agent_thread.start()
         webview.start(debug=os.environ.get("COCO_WINDOW_DEBUG") == "1",   ## 1: right-click > Inspect

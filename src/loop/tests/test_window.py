@@ -207,13 +207,39 @@ class JobsTest(JobBase):
             self.assertTrue(core.start_applying()["ok"])
             opened.assert_called_once_with("https://job-boards.greenhouse.io/acme/jobs/5310840008#coco-auto")
         self.assertTrue(core.mark_applied("w1")["ok"])                     ## Workday, applied on their site
-        self.assertEqual([r["company"] for r in core.jobs()["sent"]], ["Big Co"])
+        self.assertEqual([(r["company"], r["stage"]) for r in core.jobs()["applied"]], [("Big Co", "applied")])
         ## The job server's alert reaches the chat, naming the job and what she needs
         row = next(r for r in jf.read_queue(self.data / "jobs.csv") if r["id"] == "g1")
         core.needs_you(row, [{"label": "Will you take a drug test?*", "statement": False}], "questions only you can answer")
         notice = next(e for e in events if e["type"] == "notice")
         self.assertIn("Will you take a drug test?", notice["text"])
         self.assertIn("Jobs", notice["text"])
+
+    def test_the_daily_search_runs_both_steps_and_says_whats_new(self):
+        events, ran = [], []
+
+        def fake_run(cmd, **kw):
+            ran.append(Path(cmd[1]).name)
+            if cmd[1].endswith("job_fit.py"):   ## The rating made one more job ready
+                rows = jf.read_queue(self.data / "jobs.csv")
+                next(r for r in rows if r["id"] == "w1")["status"] = "skipped"
+                rows[0]["status"], rows[0]["id"] = "ready", "fresh"
+                jf.write_queue(self.data / "jobs.csv", rows)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        core = window.Core(events.append, run_turn=fake_turn(), data_dir=self.data)
+        before = {r["id"]: r["status"] for r in jf.read_queue(self.data / "jobs.csv")}
+        rows = jf.read_queue(self.data / "jobs.csv")
+        rows[0]["status"] = "new"
+        jf.write_queue(self.data / "jobs.csv", rows)
+        with mock.patch.object(window.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(window.threading, "Thread", side_effect=lambda target, daemon: mock.Mock(start=target)):
+            self.assertTrue(core.find_jobs()["ok"])
+        self.assertEqual(ran, ["job_finder.py", "job_fit.py"])
+        self.assertTrue((self.data / "last_find.txt").exists())
+        notice = next(e for e in events if e["type"] == "notice")
+        self.assertIn("Found **1** new job(s)", notice["text"])
+        self.assertTrue(before)
+        self.assertFalse(core._find_busy.locked())
 
     def test_no_job_data_is_said_plainly(self):
         with tempfile.TemporaryDirectory() as d:

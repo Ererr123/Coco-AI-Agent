@@ -144,8 +144,10 @@
   async function real(msg) {
     if (realInput === false) return false;
     const r = await send(msg, 20000);
-    realInput = !!r.ok;
-    return realInput;
+    if (r.ok) return realInput = true;
+    // A slow reply (a background tab is throttled) fails this one only; an error from the debugger stops real input
+    if (r.error !== "no reply in time") realInput = false;
+    return false;
   }
   // A real click lands on whatever is on top at that point: her own panel (bottom right, where Greenhouse puts its
   // Submit button) is hidden for it, and if something else still covers the element, no click: the caller clicks
@@ -275,7 +277,10 @@
   // ---------- after YOU submit ----------
   // Logged only once the page confirms it, so a click that hits a validation error isn't counted
   const DONE = /thank(s| you) for (applying|your (application|interest))|application (has been |was )?(submitted|received)|we.ve received your application/i;
-  let watching = false, typedNow = [];
+  let watching = false, typedNow = [], codeAsked = false;
+  // The site's own check after Submit: a code emailed to you, to confirm you're a human (Greenhouse asks when its
+  // invisible check isn't sure). Yours to type: she never reads it from your email
+  const HUMAN_CODE = /verification code (was|has been) sent|code .{0,60}confirm (that )?you.re (a )?human|confirm (that )?you.re (a )?human .{0,40}code/i;
   function watchForSubmit() {
     document.addEventListener("click", e => {
       const b = e.target.closest("button, input[type=submit]");
@@ -299,7 +304,10 @@
         if (urlConfirmed || textConfirmed) {
           clearInterval(timer);
           await logged(url, title, typedNow);
-        } else if (Date.now() - started > 45000) {
+        } else if (autoSubmitting && !codeAsked && HUMAN_CODE.test(textOf(document.body))) {
+          codeAsked = true;   // Watched for 30 minutes from here: your Submit with the code is logged
+          humanCode();
+        } else if (Date.now() - started > (codeAsked ? 30 * 60000 : 45000)) {
           clearInterval(timer);
           watching = false;   // Not confirmed (a validation error?): the next Submit click is watched again
           if (autoSubmitting) {
@@ -310,6 +318,17 @@
         }
       }, 500);
     }, true);
+  }
+  // The code is yours to type: this tab stays as it is for you, and the run goes on in a new tab
+  async function humanCode() {
+    autoSubmitting = false;
+    autoMode = false;   // Your tab now: your Submit is logged, and the run carries on only in the new tab
+    if (realInput) send({ type: "real-done" });
+    const reason = "the site emailed you a code to confirm you're a human";
+    status(`Needs you: ${reason}. Type it in here and press Submit: this tab stays open for you. Going on in a new tab.`);
+    const r = await send({ type: "stuck", url: location.href, title: document.title, reason,
+                           left: ["(type the code from your email into the open tab, then Submit)"] });
+    if (r.ok) goNext("", true);
   }
   // A confirmation page's own address: /thanks, /confirmation... as a whole path segment ("/clientsuccess/" isn't)
   const CONFIRM_URL = /\/(thanks|thank-you|confirmation|confirmed|submitted|success)(\/|$)/i;
@@ -360,7 +379,7 @@
   }
 
   // ---------- auto-submit (only in tabs Coco opened, and only when the profile allows it) ----------
-  let autoMode = false, autoSubmitting = false;
+  let autoMode = false, autoSubmitting = false, refills = 0;
   const visibleDeep = el => {
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     return r.width > 30 && r.height > 30 && s.visibility !== "hidden" && s.display !== "none" && Number(s.opacity) > 0.1;
@@ -378,6 +397,7 @@
       && /apply|send/i.test(textOf(b) || b.value || ""));
   }
   async function stuck(left, reason, snapshot) {
+    if (realInput) send({ type: "real-done" });   // Kept attached for the Submit click; not needed now
     status(`Needs you: ${reason}. It's on your list in Coco's Jobs panel.`);
     const r = await send({ type: "stuck", url: location.href, title: document.title, left, reason, snapshot });
     if (!r.ok) return status(`Needs you: ${reason}. (Coco didn't get the note: ${r.error})`);   // Not on to the next one blind
@@ -408,16 +428,16 @@
              realInput, fields, errors, buttons };
   }
   let nextTimer = null;   // One wait at a time: a second goNext replaces the first, so the tab is moved on once
-  async function goNext(prefix) {
+  async function goNext(prefix, newTab = false) {
     clearTimeout(nextTimer);
     await sleep(3000);
-    const r = await send({ type: "next" });
+    const r = await send({ type: "next", newTab });
     if (!r.ok) return status(prefix + r.error);
     if (r.data.wait) {
       status(prefix + r.data.wait);
       const m = /(\d+) minute/.exec(r.data.wait);
       clearTimeout(nextTimer);
-      if (m) nextTimer = setTimeout(() => goNext(prefix), (Number(m[1]) * 60 + 5) * 1000);   // Spacing: try again then
+      if (m) nextTimer = setTimeout(() => goNext(prefix, newTab), (Number(m[1]) * 60 + 5) * 1000);   // Spacing: try again then
     }
   }
   // What the form holds now, read back after filling: a value the site rejected or reset counts as empty
@@ -432,13 +452,17 @@
       return stuck(required.map(x => x.label), "couldn't fill answers it had", diagnosis(required.map(x => x.label)));
     if (required.length) return stuck(required.map(x => x.label), "questions only you can answer");
     if (captchaShowing()) return stuck([], "a CAPTCHA is showing");
-    const button = submitButton();
+    let button = submitButton();
     if (!button) return stuck([], "couldn't find the Submit button", diagnosis([]));
     status("Everything's answered. Submitting...");
     await sleep(2000);   // Let the page finish reacting to the filled fields (uploads, validation)
     if (rebuilt) return;   // The page redrew itself meanwhile: run() fills it again
+    // The page drew its fields again (inside the form, her panel untouched): what she filled is in fields no longer on
+    // the page, and still reads as filled. Filled again, twice at most
+    if (keyed.some(e => e.kind !== "file" && !e.els[0].isConnected) && refills < 2) { refills++; rebuilt = true; return; }
     const empty = emptyRequired();
     if (empty.length) return stuck(empty, "required fields still empty after filling", diagnosis(empty));
+    if (!button.isConnected) button = submitButton() || button;
     if (captchaShowing()) return stuck([], "a CAPTCHA is showing");
     if (autoSubmitting || watching) return;   // Already submitted from this page
     autoSubmitting = true;
@@ -507,11 +531,13 @@
     const r = await send({ type: "answers", url: location.href, title: document.title, fields });
     if (!r.ok) return status(r.error);
     const out = await fill(r.data);
-    if (realInput) await send({ type: "real-done" });   // Chrome's debugging bar goes away
-    if (rebuilt) return;   // What it filled is gone with the old page: run() fills the new one, and only that is sent
     // Submitted only for a job on your own list, ready to go: a link from anywhere else ending in #coco-auto is filled,
     // never sent
     const auto = autoMode && r.data.auto_submit && r.data.job && r.data.job.status === "ready";
+    // Chrome's debugging bar goes away. Not before a Submit: attaching again brings the bar back, which moves the page
+    // down under a click already aimed
+    if (realInput && !auto) await send({ type: "real-done" });
+    if (rebuilt) return;   // What it filled is gone with the old page: run() fills the new one, and only that is sent
     if (out.job) panel.querySelector("#job").textContent = `${out.job.company} · fit ${out.job.fit}`;
     status(`Filled ${out.filled}. Resume: ${r.data.resume ? r.data.resume.name : "none found"}.` +
            (out.left.length ? ` Left for you (${out.left.length}):` : " Nothing left: check it and submit."));

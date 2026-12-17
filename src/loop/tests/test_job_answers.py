@@ -37,6 +37,17 @@ class Answers(unittest.TestCase):
     def value(self, *args, **kw):
         return self.ans(f(*args, **kw))["value"]
 
+    def test_a_residence_choice_is_answered_from_your_state(self):
+        notice = ("It is unlawful in Massachusetts to require or administer a lie detector test as a condition of "
+                  "employment or continued employment.*")
+        options = ["I reside in Massachusetts and acknowledge that I have received notice of this statement.",
+                   "I don\u2019t reside in Massachusetts."]
+        self.assertEqual(self.value(notice, "combobox", options), options[1])   ## The test profile lives elsewhere
+        there = ja.answer_field(f(notice, "combobox", options), {**PROFILE, "state": "MA"}, {})
+        self.assertIsNone(there["value"])                                     ## Living there: an acknowledgment, yours
+        unknown = ja.answer_field(f(notice, "combobox", options), {**PROFILE, "state": "?"}, {})
+        self.assertIsNone(unknown["value"])
+
     def test_greenhouse_questions(self):
         self.assertEqual(self.value("First Name*"), "Palmtree")
         self.assertEqual(self.value("Last Name*"), "Example")
@@ -233,7 +244,7 @@ class Answers(unittest.TestCase):
                       "By typing your full name you agree this is your electronic signature"):
             self.assertIsNone(tick(f(label, "checkbox", [label]))["value"], label)
         ## A dropdown whose choices load as you type (Greenhouse): "Yes" is tried
-        self.assertEqual(tick(f("nCino Applicant Privacy Notice*", "combobox"))["value"], "Yes")
+        self.assertEqual(tick(f("Acme Applicant Privacy Notice*", "combobox"))["value"], "Yes")
         ## A typed "I agree" box stays yours
         self.assertIsNone(tick(f("Type 'I agree' to confirm the privacy policy*", "text"))["value"])
 

@@ -51,7 +51,7 @@ class JobTools(unittest.TestCase):
         with (self.data / "applications.csv").open(encoding="utf-8", newline="") as f:
             self.assertIn("Elsewhere", [r["company"] for r in csv.DictReader(f)])
         summary = self.call("job_applications")
-        self.assertIn("Sent in the last 14 days: 2", summary)
+        self.assertIn("Applied in the last 30 days: 2", summary)
         self.assertIn("Backend Developer at Big Co", summary)
         self.assertIn("Needs the user (she couldn't finish alone): 1", summary)
 
@@ -61,7 +61,7 @@ class JobTools(unittest.TestCase):
         self.call("mark_job_applied", '{"company": "big co", "title": "backend"}')
         with (self.data / "applications.csv").open("a", encoding="utf-8", newline="") as f:
             f.write(",,Palmtree Inc,Odd Job,,,\n")   ## No usable time
-        self.assertIn("Sent in the last 14 days: 1", self.call("job_applications"))
+        self.assertIn("Applied in the last 30 days: 1", self.call("job_applications"))
 
     def test_a_missing_profile_does_not_break_the_summary(self):
         (self.data / "profile.md").unlink()

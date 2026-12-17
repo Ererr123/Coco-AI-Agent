@@ -29,10 +29,12 @@ const FACE = { listening: ["curious", 0.8], waiting: ["grin", 0.75], speaking: [
 const BASE_TILT = 0.06;   // Her head rests tilted a little to her right
 
 // keepFrame: keep the last drawn frame readable (the mascot traces her outline from it to shape its window)
-export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFrame = false } = {}) {
+// pixelRatio: drawn pixels per screen pixel. The small mascot is drawn at 2x and shrunk by the page, which smooths
+// her hair and face; at 1x she looks blocky.
+export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFrame = false, pixelRatio = 0 } = {}) {
   const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "low-power",
                                          preserveDrawingBuffer: keepFrame });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.setPixelRatio(pixelRatio || Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.outputColorSpace = T.SRGBColorSpace;
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(26, 1, 0.1, 20);

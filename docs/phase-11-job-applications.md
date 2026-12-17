@@ -267,7 +267,7 @@ asks for those kinds of personal questions the answer is normally no".
 - Coco: the jobs tools load for job talk only ("cron job" and "apply the patch" don't count any more); the start-up
   tool check now runs with thinking off, like her real replies.
 - Found on the real forms: Greenhouse puts a hidden "required" twin under each dropdown, and a heading above one made
-  it look like a question (nCino): such twins are ignored. A closed posting redirects to the company's board ("no
+  it look like a question on one company's form: such twins are ignored. A closed posting redirects to the company's board ("no
   longer open"): it's skipped and the run goes on, instead of filling the job-alert box.
 
 **Antigravity review** (two rounds, `.claude/skills/antigravity`): round 1 found 13 problems and all were fixed. Among
@@ -296,14 +296,14 @@ You started applying and she "went through the same one over and over, and didn'
   not "M.S. in Computer Science").
 - An option is picked with the arrow keys and Enter; a click on it didn't always take.
 - A city search ("Springfield, IL") matches "Springfield, Illinois, United States".
-- On the real DMC form (filled in a test browser, never submitted), all 13 dropdowns and every required field filled.
+- On a real Greenhouse form (filled in a test browser, never submitted), all 13 dropdowns and every required field filled.
 
-The two DMC jobs went back to "ready". The University of Dayton campus posting was skipped: it's for that school's
-students, and it would have used the second DMC application allowed in 30 days.
+The two jobs at that company went back to "ready". A campus posting from the same company was skipped: it was only
+for one university's students, and it would have used the second application that company allows in 30 days.
 
 ## 1h. She wasn't submitting: the page redrew itself, and Claude now fixes her first (2026-12-16)
 
-The DMC and nCino forms came back "required fields still empty after filling", with every dropdown empty, though
+Two companies' Greenhouse forms came back "required fields still empty after filling", with every dropdown empty, though
 the same code filled them in a test browser. Found by running the real extension (its background and Chrome's
 debugger) in a test Chrome:
 - Greenhouse's page is drawn twice: once as sent, then again by React when its scripts start. If anything was added
@@ -315,7 +315,7 @@ debugger) in a test Chrome:
 - She waits for the page to settle before touching it: loaded, then nothing changing for a second, capped at 10.
 - If a page redraws itself anyway, the panel goes back. A fill that was running starts over on the new page, and
   only that one is ever submitted.
-- On the real DMC form, with the real extension: 25 filled, all 13 dropdowns and the resume. Only 3 optional fields
+- On the same real form, with the real extension: 25 filled, all 13 dropdowns and the resume. Only 3 optional fields
   were left, so with `auto_submit: yes` she'd have sent it.
 
 **Claude looks first** (`job_fixer.py`, `fix_with_claude: yes`). You asked: "if she runs into an issue, she
@@ -366,9 +366,103 @@ console windows over and over. Found, in order:
 - **Tracking:** each application that goes through now shows in the chat ("Sent: ... (n today)"), refreshes the
   Jobs panel's Sent list, and goes in the activity log. jobs.csv and applications.csv already recorded it.
 
-Checked on the real DMC form with the real extension and auto-submit on. Everything filled, Claude settled the
+Checked on the same real form with the real extension and auto-submit on. Everything filled, Claude settled the
 judgment questions, and she clicked Submit. The test browser blocked the application's POST to Greenhouse inside
 the page, so nothing was sent.
+
+## 1j. The third run: an old extension, and Greenhouse's emailed code (2026-12-17)
+
+Both of that company's forms stopped again with every dropdown "still empty", and each dropdown came to you as a question, though
+they were filled on screen. That is exactly what the extension did before §1i's read-back fix. The same form filled,
+read back and reached Submit in a visible test window with the current code, so your Chrome was most likely still
+running the old files. Chrome keeps running an unpacked extension's old files until it's reloaded, and nothing told
+it to. Found and fixed:
+- **She reloads herself.** The extension sends its version with each GET /next. A version that isn't the one in
+  `extension/manifest.json` gets `{"reload": true}` (once per version per run, so there's no reload loop), and an old
+  one that sends no version gets the same. A newer extension still works with an older server.
+- **Every stop keeps what she saw.** The snapshot goes to `job_data/stuck/<job id>.json` even when Claude doesn't
+  look. The last run's snapshot had been dropped, because Claude had already looked at those two jobs.
+- **Antigravity's review** (Gemini, an independent read of the code) found four more things worth fixing:
+  - The debugger was detached after filling and attached again for the Submit click. Chrome's "started debugging"
+    bar came back and pushed the page down under a click already aimed. It now stays attached until after Submit.
+  - One slow reply from a throttled background tab switched real input off for the rest of the page. Now only an
+    error from the debugger does.
+  - The page now acts as focused while the debugger is attached (`Emulation.setFocusEmulationEnabled`), for a Chrome
+    window that isn't in front.
+  - A form redrawn under her panel left her reading fields no longer on the page. They still read as filled, and she
+    clicked a Submit button that was gone. Now she fills it again (twice at most) and finds the button again. A test
+    showed the hang before the fix.
+- **Greenhouse's emailed code.** A real submission from the test browser (a visible window driven by Playwright) got
+  as far as Greenhouse's own check. It emailed a code "to confirm you're a human" and wanted it typed in. She never
+  types it: that is a human check, so it's yours, like a CAPTCHA. She used to call this "submit wasn't confirmed" and
+  move that tab on to the next job, throwing the code box away. Now she tells you, leaves that tab open for you, and
+  goes on in a new tab. Your Submit with the code is logged as sent. Your own Chrome, with your history, should be
+  asked less often than a browser driven by a test tool, so real submissions happen only from your Chrome.
+- **Who may apply.** Netic's "Software Engineer" got a 9 and was next in line, but it's a gap-year program for enrolled
+  undergraduates. The fit check now also notes who a posting is only for (`only_for`) and whether the resume puts you in
+  that group. If it doesn't, the job is skipped ("only for ..."). Rating had also been failing outright: the local
+  Qwen4 thought until it ran out of tokens, so thinking is now off for ratings, as it is for her chat replies.
+
+## 1k. Finding and tracking first: your area, local job boards, and your email (2026-12-17)
+
+You asked to pause applying and focus on finding jobs and keeping track of them. Three changes:
+
+**Your favored places count more.** `favor_locations` in profile.md lists the cities to weigh more (made-up example:
+`favor_locations: Springfield, IL; Shelbyville`). Write "City, ST" when a city name is shared, and names match as
+whole words, so "Shelbyville" isn't "Shelbyvilleton". A job in one of those places:
+- ranks `favor_bonus` (default 0) higher: in what she opens next, and in the Jobs panel, tagged "your area";
+- counts the same bonus toward `min_fit`, so a 5 with a bonus of 2 is "ready". The hard lines don't move: 3+ years,
+  a clearance, and "only for" still skip it everywhere;
+- passes the location filter even outside `locations`, and may be older (`favor_posted_within_days`, else
+  `posted_within_days`): local openings are few, so an older one is still worth seeing.
+
+**More places to look.**
+- *A second GitHub list.* vanshb03/New-Grad-2027 is in SimplifyJobs' format, so it's read the same way. Its
+  categories are mapped to Simplify's, a job on both lists is kept once (Simplify's copy), and its `go.vansh.nyc`
+  short links are expanded to the real posting so the application system shows. Other lists looked at:
+  speedyapply/2027-SWE-College-Jobs (Markdown tables only, no data file), and jobright-ai (not used, as above).
+  Lists like these add more jobs everywhere, but few in any one city: of 3,055 open jobs on Simplify's list, a
+  metro area might have 18.
+- *Local employers' own job boards* (`job_boards.py`). `--discover` takes every company that has ever posted a
+  job in a favored place on Simplify's new-grad and internship lists. It reads from the posting link which job
+  board each company uses, and writes `job_data/boards.txt` (git-ignored), one board per line. You can add
+  companies or comment lines out. Then every `job_finder.py` run reads those boards and keeps the jobs in your
+  favored places, and they go through the same filters and fit check as the list's. Boards are read the way
+  their own career pages read them, once per run, with the finder's honest User-Agent:
+  - Greenhouse, Lever and Ashby through their public job-board APIs;
+  - Workday through the career site's own job search, filtered by its location facets to your places. Only
+    titles that pass are opened for their full location list.
+  A site that answers "too many requests" gets the wait it asks for, once. A board that fails is named and
+  skipped. Big employers that run their own career sites (not one of these four) aren't covered. For those,
+  browse Built In or TrueUp for your city yourself: both are worth a look, and neither is read automatically.
+
+**She looks every day.** Until now the job list changed only when someone ran `job_finder.py` and `job_fit.py` by
+hand. Now the window runs both once every 24 hours while it's open (`FIND_JOBS_HOURS`):
+- **When:** checked hourly, the first time 10 minutes after she starts, so her model has loaded and the email check
+  has gone first. The time of the last run is in `job_data/last_find.txt`.
+- **How:** each script runs in its own process without a console window, so the window stays quick. A rating
+  shares her model with the chat, so she answers more slowly while it runs.
+- **What she says:** how many new jobs are ready, how many are in your area, and the best three.
+
+**Where every application stands** (`job_tracker.py`, Jobs → Applied).
+- **The list:** every application she logged (applications.csv), plus the ones you sent elsewhere that your
+  email confirms (Indeed, LinkedIn, a company's own site). It used to show only the last 20 she sent.
+- **Stages:** applied, assessment, interview, offer, rejected, withdrawn.
+  - Emails move an application along. A late "thanks for applying" never undoes a later step.
+  - You can set a stage yourself, and a later email still counts.
+  - Anything still "applied" after 30 days is marked "no reply yet".
+- **How email is read:** with her existing read-only Gmail access (`servers/gmail_server.py`, gmail.readonly),
+  through one Gmail search for application words and application systems.
+  - Each new email is classified by the local model: about an application or not, the company, the role, the
+    stage. Nothing leaves the computer.
+  - Each email is looked at once. One the model couldn't classify is tried again next time.
+  - Emails with a security or login code are never read: those codes are yours (§1j).
+- **When:** the window checks 3 minutes after it starts and every 3 hours while it runs. "Check email" checks now.
+  - The first check looks back 60 days, 200 emails at a time.
+  - She tells you what moved ("From your email: Palmtree Labs: Software Engineer → interview").
+  - Her `job_applications` chat tool reports stages too.
+- **Gmail's quota:** Gmail has a per-minute quota on searches. The tracker reads Gmail through its own client, which
+  waits and retries when the quota is used up. The Gmail server reported that as "access expired".
 
 ## 2. What she must never do (enforced in code)
 
@@ -429,4 +523,7 @@ layouts, scored field by field.
 - Greenhouse Job Board API: https://developers.greenhouse.io/job-board.html
 - Lever Postings API: https://github.com/lever/postings-api
 - Ashby public job postings API: https://developers.ashbyhq.com/docs/public-job-posting-api
+- vanshb03 New-Grad-2027: https://github.com/vanshb03/New-Grad-2027
+- speedyapply 2027-SWE-College-Jobs: https://github.com/speedyapply/2027-SWE-College-Jobs
+- Open-source trackers that read Gmail (looked at, not used): https://github.com/coolbrother/apply-potato, https://github.com/zichengalexzhao/job-app-tracker
 - Playwright for Python: https://playwright.dev/python/

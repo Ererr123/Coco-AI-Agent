@@ -332,6 +332,41 @@ class AutoSubmit(unittest.TestCase):
         self.assertEqual(len(self.sent(page, "submitted")), 1)
         self.assertTrue(page.evaluate("!!document.getElementById('coco-panel-host')"))   ## The panel came back
 
+    def test_a_form_redrawn_under_her_panel_before_submit_is_filled_again(self):
+        ## The page draws its fields again after filling and leaves her panel be: the fields she read are gone, and the
+        ## new ones are empty. Filled again, not sent to you
+        redraw = """document.addEventListener('DOMContentLoaded', () => {
+            const html = document.body.innerHTML;
+            const t = setInterval(() => {
+                const msg = document.getElementById('coco-panel-host')?.shadowRoot.querySelector('#msg');
+                if (!msg || !/Submitting/.test(msg.textContent)) return;
+                clearInterval(t);
+                document.body.innerHTML = html;
+            }, 20);
+        });"""
+        page = self.open("ashby.html", self.reply("ashby.html"), before=redraw)
+        page.wait_for_function("window.__sent.some(m => m.type === 'next' || m.type === 'stuck')", timeout=40000)
+        self.assertEqual(self.sent(page, "stuck"), [])
+        self.assertEqual(len(self.sent(page, "answers")), 2)
+        self.assertEqual(page.evaluate("window.__submits"), 1)
+
+    def test_an_emailed_code_after_submit_is_yours_and_the_run_goes_on_in_a_new_tab(self):
+        ## 2026-12-17: Greenhouse emailed a code "to confirm you're a human". She never types it: the tab stays for you
+        page = self.open("ashby.html", self.reply("ashby.html"), before="window.__humanCode = true;")
+        page.wait_for_function("window.__sent.some(m => m.type === 'stuck')", timeout=30000)
+        self.assertIn("code", self.sent(page, "stuck")[0]["reason"])
+        page.wait_for_function("window.__sent.some(m => m.type === 'next')", timeout=10000)
+        self.assertEqual([m["newTab"] for m in self.sent(page, "next")], [True])
+        self.assertEqual(self.val(page, "#security-code"), "")              ## Untouched, and still on the page
+        self.assertEqual(page.evaluate("window.__submits"), 1)
+        ## You type the code and press Submit: logged, and this tab doesn't start a second run
+        page.fill("#security-code", "AB12CD34")
+        page.evaluate("window.__humanCode = false")
+        page.click("button[type=submit]")
+        page.wait_for_function("window.__sent.some(m => m.type === 'submitted')", timeout=15000)
+        page.wait_for_timeout(4000)
+        self.assertEqual(len(self.sent(page, "next")), 1)
+
     def test_a_job_not_on_your_list_is_filled_never_sent(self):
         page = self.open("ashby.html", dict(self.reply("ashby.html"), job=None))   ## Any link ending in #coco-auto
         page.wait_for_function("window.__sent.some(m => m.type === 'answers')", timeout=10000)

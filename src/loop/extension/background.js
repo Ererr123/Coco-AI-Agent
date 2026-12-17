@@ -33,8 +33,11 @@ async function call(method, path, body) {
 }
 
 async function nextJob(tabId) {
-  const out = await call("GET", "/next");
-  if (out.reload) {   // Claude fixed her filler (job_fixer.py): the extension reloads with it, and this tab carries on
+  // Its version goes along: Chrome runs an unpacked extension's old files until it's reloaded, so newer files on disk
+  // (an update, or Claude's fix) come back as {reload: true}
+  const out = await call("GET", "/next?v=" + encodeURIComponent(chrome.runtime.getManifest().version))
+    .catch(e => { if (/no such endpoint/.test(e.message)) return call("GET", "/next"); throw e; });   // An older server
+  if (out.reload) {   // Newer files on disk: the extension reloads with them, and this tab carries on
     await chrome.storage.local.set({ resumeTab: tabId || -1 });
     chrome.runtime.reload();
     return { wait: "Loading Claude's fix..." };
@@ -63,6 +66,9 @@ async function attach(tabId) {
   if (attached.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, "1.3");
   attached.add(tabId);
+  // The page acts as focused while Chrome isn't the window in front (you're working elsewhere): dropdowns that open
+  // and close on focus and blur behave as they do for you
+  await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
 }
 async function detach(tabId) {
   if (!attached.has(tabId)) return;

@@ -117,6 +117,17 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(job_fit.decide(rating(clearance="active clearance required"),
                                         {**self.PROFILE, "security_clearance": "Secret"})[0], "ready")
 
+    def test_a_posting_only_for_a_group_you_are_not_in(self):
+        ## 2026-12-17: a gap-year program for enrolled undergraduates got a 9 and was nearly sent
+        status, note = job_fit.decide(rating(fit=9, only_for="currently enrolled undergraduates.",
+                                             candidate_eligible="no"), self.PROFILE)
+        self.assertEqual((status, note.split(". ")[0]), ("skipped", "only for currently enrolled undergraduates"))
+        self.assertTrue(job_fit.fit_decided({"status": status, "note": note, "fit": "9"}))   ## Re-rating may undo it
+        for eligible in ("yes", "unclear"):
+            self.assertEqual(job_fit.decide(rating(only_for="UIUC students", candidate_eligible=eligible),
+                                            self.PROFILE)[0], "ready")
+        self.assertEqual(job_fit.decide(rating(), self.PROFILE)[0], "ready")   ## A rating saved before the field
+
     def test_note_names_the_gaps(self):
         reqs = [{"item": "Go", "met": "no"}, {"item": "React", "met": "yes"}, {"item": "Kubernetes", "met": "no"}]
         _, note = job_fit.decide(rating(fit=6, required=reqs), self.PROFILE)

@@ -287,6 +287,16 @@ class Fixes(Base):
         q = {"key": "d", "label": "Will you take a drug test?*", "kind": "select", "options": ["Yes", "No"], "required": True}
         self.assertIsNone(self.desk.answers(self.URL, "", [q])["answers"][0]["value"])
 
+    def test_a_cleared_question_sends_jobs_waiting_only_on_it_back(self):
+        self.desk.stuck(self.URL, "", ["It is unlawful in Massachusetts to require a lie detector test.*"],
+                        "questions only you can answer")
+        job_id = next(iter(self.desk.questions()))
+        self.assertEqual(self.desk.clear_question("It is unlawful in Massachusetts to require a lie detector test.*"),
+                         {"requeued": [job_id]})
+        self.assertEqual(self.desk.questions(), {})
+        self.assertEqual(next(r for r in self.desk.queue() if r["id"] == job_id)["status"], "ready")
+        self.assertEqual(self.desk.clear_question("Not asked anywhere"), {"requeued": []})
+
     def test_done_jobs_drop_their_waiting_questions(self):
         for url, how in (("https://job-boards.greenhouse.io/acme/jobs/5310840008", "skip"), (self.URL, "submit")):
             self.desk.stuck(url, "", ["Will you take a drug test?*"], "questions only you can answer")
@@ -423,6 +433,23 @@ class Http(Base):
         self.assertEqual(self.call("POST", "/submitted", {"url": "x"}, key=None)[0], 403)
         self.assertEqual(self.call("GET", "/status")[0], 200)
         self.assertEqual(self.call("GET", "/status", key="k\u00e9y")[0], 403)   ## Non-ASCII: refused, not a dropped connection
+
+    def test_an_extension_older_than_its_files_is_told_to_reload_once(self):
+        """2026-12-17: Chrome kept running the old extension after an update, and every dropdown read back empty."""
+        now = srv.extension_version()
+        self.assertRegex(now, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(self.call("GET", "/next?v=0.0.1")[1], {"reload": True})
+        self.assertNotIn("reload", self.call("GET", "/next?v=0.0.1")[1])   ## Still old after reloading: no loop
+        self.assertEqual(self.call("GET", "/next")[1], {"reload": True})   ## Too old to say its version
+        self.assertNotIn("reload", self.call("GET", f"/next?v={now}")[1])
+
+    def test_a_stop_keeps_what_she_saw(self):
+        snap = {"extension": "0.4.2", "fields": [{"label": "Degree*", "shown": ""}]}
+        self.call("POST", "/stuck", {"url": "https://job-boards.greenhouse.io/acme/jobs/5310840007",
+                                     "left": ["Degree*"], "reason": "required fields still empty after filling",
+                                     "snapshot": snap})
+        saved = json.loads((self.data / "stuck" / "g1.json").read_text(encoding="utf-8"))
+        self.assertEqual((saved["snapshot"], saved["left"]), (snap, ["Degree*"]))
 
     def test_a_get_that_fails_is_an_error_reply(self):
         self.desk.status = lambda: 1 / 0

@@ -59,6 +59,15 @@ import job_writer
 PORT = 8765
 LOG_COLUMNS = ["time", "id", "company", "title", "url", "resume", "fit"]
 NEEDS_YOU = "needs you"   ## A status in jobs.csv: a form only you can finish; the Jobs panel lists them
+MANIFEST = Path(__file__).resolve().parent / "extension" / "manifest.json"
+
+
+def extension_version() -> str:
+    """The extension's version in the files on disk ("" if unreadable)."""
+    try:
+        return str(json.loads(MANIFEST.read_text(encoding="utf-8")).get("version", ""))
+    except (OSError, ValueError):
+        return ""
 
 
 def url_key(url: str) -> str:
@@ -165,6 +174,7 @@ class Desk:
         self.on_applied = on_applied       ## Tells you an application went through; (company, title, sent today)
         self.fixer = None                  ## job_fixer.Fixer, when the server runs (serve_in_background)
         self.reload_extension = False      ## A fix to the extension landed: the next GET /next tells it to reload
+        self.told_reload: set[str] = set()   ## Versions already told to reload (once each: no reload loop)
         self.pending: dict[str, list[dict]] = {}   ## url_key -> the questions and what was filled, for the sent record
 
     @property
@@ -225,10 +235,10 @@ class Desk:
         recent = [r["company"].lower() for r, t in zip(log, times) if now - t < timedelta(days=30)]
         min_fit = num(p, "min_fit", 7, float)
         ready = [r for r in queue if r["status"] == "ready" and r["ats"] in jf.FILLABLE
-                 and num(r, "fit", 0, float) >= min_fit and recent.count(r["company"].lower()) < per_company]
+                 and jf.weighted_fit(r, p) >= min_fit and recent.count(r["company"].lower()) < per_company]
         if not ready:
             return {"wait": "No ready jobs the extension can fill right now. Coco finds more each day."}
-        job = max(ready, key=lambda r: (num(r, "fit", 0), r.get("posted", "")))
+        job = max(ready, key=lambda r: (jf.weighted_fit(r, p), r.get("posted", "")))   ## Favored places first
         return {"job": {k: job[k] for k in ("id", "company", "title", "url", "fit", "resume", "note")},
                 "today": today, "cap": cap}
 
@@ -381,6 +391,15 @@ class Desk:
         if waiting.pop(job_id, None) is not None:
             self.save_questions(waiting)
 
+    def extension_outdated(self, version: str) -> bool:
+        """Chrome keeps running an unpacked extension's old files until it's reloaded: a version (from GET /next)
+        that isn't the one in extension/manifest.json is told to reload, once per version per run."""
+        on_disk = extension_version()
+        if not on_disk or version == on_disk or version in self.told_reload:
+            return False
+        self.told_reload.add(version)
+        return True
+
     def stuck(self, url: str, title: str, left: list[str], reason: str, snapshot: dict | None = None) -> dict:
         """A form she couldn't finish on her own: kept for you, and not opened again by "next job". One that looks
         like her own bug goes to Claude first (job_fixer.py)."""
@@ -390,6 +409,12 @@ class Desk:
             row = self.find(url, queue)
             if not row or row["status"] == "applied":
                 return {"marked": False}
+            if snapshot:   ## The page as she saw it when she stopped: what to look at if it happens again
+                folder = self.data / "stuck"
+                folder.mkdir(exist_ok=True)
+                (folder / f"{row['id']}.json").write_text(json.dumps(
+                    {"at": datetime.now().isoformat(timespec="seconds"), "url": url, "reason": reason, "left": left[:20],
+                     "snapshot": snapshot}, indent=1), encoding="utf-8")
             to_claude = bool(snapshot and self.fixer and job_fixer.FIXABLE.search(reason)
                              and flag(p, "fix_with_claude") and self.fixer.can_take(row["id"]))
             what = "; ".join(l[:80] for l in left[:6])
@@ -483,6 +508,27 @@ class Desk:
             self.save_questions(waiting)
         return {"saved": saved, "requeued": requeued}
 
+    def clear_question(self, label: str) -> dict:
+        """You cleared a question in Jobs → Needs you without answering it. Jobs that were waiting only on it go back
+        in her queue (she tries again, and asks again if she still can't answer it)."""
+        with self.lock:
+            waiting, queue = self.questions(), self.queue()
+            requeued = []
+            for job_id, w in list(waiting.items()):
+                before = len(w["questions"])
+                w["questions"] = [q for q in w["questions"] if ja.norm(q["label"]) != ja.norm(label)]
+                if len(w["questions"]) == before or w["questions"] or w.get("reason") != "questions only you can answer":
+                    continue
+                row = next((r for r in queue if r["id"] == job_id), None)
+                if row and row["status"] == NEEDS_YOU:
+                    row["status"], row["note"] = "ready", "you cleared its question: she'll try it again"
+                    requeued.append(job_id)
+                del waiting[job_id]
+            if requeued:
+                jf.write_queue(self.data / "jobs.csv", queue)
+            self.save_questions(waiting)
+        return {"requeued": requeued}
+
     def replace_answer(self, label: str, value: str, note: str) -> bool:
         """Overwrites the saved answer to this question in answers.md. Call with the lock held."""
         path = self.data / "answers.md"
@@ -567,12 +613,14 @@ def make_server(desk: Desk, token: str, port: int = PORT) -> ThreadingHTTPServer
             try:
                 if not self.allowed():
                     return
-                if self.path == "/next":
-                    out = desk.next_job()
+                path = urlparse(self.path)
+                if path.path == "/next":
                     if desk.reload_extension:   ## Claude's fix to the extension: it reloads, then asks again
                         desk.reload_extension = False
-                        out = {"reload": True}
-                    return self.reply(200, out)
+                        return self.reply(200, {"reload": True})
+                    if desk.extension_outdated(parse_qs(path.query).get("v", [""])[0]):
+                        return self.reply(200, {"reload": True})   ## Chrome still runs older files than these
+                    return self.reply(200, desk.next_job())
                 if self.path == "/status":
                     return self.reply(200, desk.status())
                 self.reply(404, {"error": "no such endpoint"})

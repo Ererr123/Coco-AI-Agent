@@ -7,7 +7,8 @@ SmartRecruiters), or the page itself in a headless browser for the rest. Nothing
 sent. Saved to job_data/descriptions/<id>.txt (the form filler reads the pay range from there later).
 
 The model only reads and rates (a plain prompt, no persona, JSON out). Code makes the calls that matter:
-  - 3+ years of experience required, or an active clearance required: "skipped"
+  - 3+ years of experience required, an active clearance required, or a posting only for a group the resume shows
+    you're not in (one school's students, enrolled undergraduates taking a gap year): "skipped"
   - fit at least min_fit (profile.md): "ready", else "low fit"
 
     python job_fit.py               rate every queued job that hasn't been rated (llama-server must be running)
@@ -168,7 +169,9 @@ Fill in, in this order:
 - required: the posting's REQUIRED qualifications (skills, tools, experience, domain knowledge), up to 8, a few words each. Leave out "preferred"/"nice to have" items, degrees, work authorization, soft skills (communication, teamwork) and everyday office tools (MS Office, Google Suite, email). For each: "yes" if the resume clearly shows it, "partly" if it shows something close, "no" if it doesn't.
 - coding: judging by the duties, how much of the job is writing software or building ML/AI models: "most", "some" or "little". Reporting, dashboards, spreadsheets, GIS/CAD work, support, testing by hand and admin are not writing software.
 - years_required: the minimum years of professional experience the posting REQUIRES (not preferred). 0 if it's for new grads or doesn't say. Internships and degrees don't count.
-- clearance: "active clearance required" only if the candidate must already hold one; "must be able to obtain" if they would need to get one; otherwise "none"."""
+- clearance: "active clearance required" only if the candidate must already hold one; "must be able to obtain" if they would need to get one; otherwise "none".
+- only_for: if only a particular group may apply, who, in a few words: students of named schools ("UIUC students"), currently enrolled undergraduates, a gap-year or co-op program, people finishing school in a given term. Otherwise "". Work authorization, citizenship, clearances, degrees and years of experience don't count here.
+- candidate_eligible: "no" if the resume shows the candidate is outside that group; "yes" if they're in it or only_for is ""; "unclear" if the resume doesn't say."""
 
 ## How well the work suits this candidate (both resumes are software / AI): sets the ceiling of the fit score
 ## "some" is 7: such a job reaches min_fit only when nearly every requirement is met. Chosen against the user's
@@ -182,8 +185,10 @@ SCHEMA = {"type": "object", "properties": {
         "required": ["item", "met"]}},
     "coding": {"type": "string", "enum": list(CODING)},
     "years_required": {"type": "integer", "minimum": 0, "maximum": 20},
-    "clearance": {"type": "string", "enum": ["none", "must be able to obtain", "active clearance required"]}},
-    "required": ["duties", "required", "coding", "years_required", "clearance"]}
+    "clearance": {"type": "string", "enum": ["none", "must be able to obtain", "active clearance required"]},
+    "only_for": {"type": "string", "maxLength": 120},
+    "candidate_eligible": {"type": "string", "enum": ["yes", "no", "unclear"]}},
+    "required": ["duties", "required", "coding", "years_required", "clearance", "only_for", "candidate_eligible"]}
 
 
 ## Titles that are coding jobs whatever the duties list says: the model called "Junior Full Stack Developer" and
@@ -224,10 +229,12 @@ def rate(row: dict, desc: str, resume: str, client, model: str) -> dict:
                + (desc[:MAX_DESCRIPTION_CHARS] if desc else "(The description couldn't be read: rate from the title, "
                   "and no higher than 6.)"))
     r = client.chat.completions.create(
-        model=model, temperature=TEMPERATURE, max_tokens=600,
+        model=model, temperature=TEMPERATURE, max_tokens=800,
         messages=[{"role": "system", "content": SYSTEM},
                   {"role": "user", "content": f"RESUME\n{resume}\n\nJOB POSTING\n{posting}"}],
-        response_format={"type": "json_schema", "json_schema": {"name": "fit", "schema": SCHEMA}})
+        response_format={"type": "json_schema", "json_schema": {"name": "fit", "schema": SCHEMA}},
+        ## No hidden reasoning first: Qwen4 spent the whole token budget thinking and returned no rating
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}})
     out = json.loads(r.choices[0].message.content)
     out["described"] = bool(desc)
     return score(out, row["title"])
@@ -243,8 +250,9 @@ def score(rating: dict, title: str) -> dict:
     return rating
 
 
-def decide(rating: dict, profile: dict) -> tuple[str, str]:
-    """(status, note) from a rating: the hard lines are here, not in the prompt."""
+def decide(rating: dict, profile: dict, locations: str = "") -> tuple[str, str]:
+    """(status, note) from a rating: the hard lines are here, not in the prompt. A job in a favored place
+    (favor_locations) gets favor_bonus toward min_fit; the hard lines are the same everywhere."""
     years, clearance = rating["years_required"], rating["clearance"]
     gaps = [r["item"] for r in rating.get("required") or [] if r.get("met") == "no"]
     gist = f"{rating['fit']}/10, {rating.get('coding_used', rating['coding'])} coding. {'; '.join(rating.get('duties') or [])}."
@@ -254,11 +262,15 @@ def decide(rating: dict, profile: dict) -> tuple[str, str]:
         return "skipped", f"needs {years}+ years. {gist}"
     if clearance == "active clearance required" and profile.get("security_clearance", "").strip().lower() in ("", "none", "no", jf.UNANSWERED.lower()):
         return "skipped", f"needs an active clearance. {gist}"
+    only_for = (rating.get("only_for") or "").strip().rstrip(".")
+    if only_for and rating.get("candidate_eligible") == "no":   ## Ratings saved before 2026-12-17 have neither
+        return "skipped", f"only for {only_for}. {gist}"
     min_fit = int(profile.get("min_fit") or 7)
-    return ("ready" if rating["fit"] >= min_fit else "low fit"), gist
+    weighted = jf.weighted_fit({"fit": rating["fit"], "locations": locations}, profile)
+    return ("ready" if weighted >= min_fit else "low fit"), gist
 
 
-FIT_SKIP = re.compile(r"needs (\d+\+ years|an active clearance)\. \d+/10")   ## A skip decide() wrote
+FIT_SKIP = re.compile(r"(needs (\d+\+ years|an active clearance)|only for .+?)\. \d+/10")   ## A skip decide() wrote
 
 
 def fit_decided(row: dict) -> bool:
@@ -278,7 +290,7 @@ def recompute() -> int:
         if not fit_decided(row) or not path.exists():
             continue
         rating = score(json.loads(path.read_text(encoding="utf-8")), row["title"])
-        status, note = decide(rating, profile)
+        status, note = decide(rating, profile, row.get("locations", ""))
         if (status, str(rating["fit"])) != (row["status"], row["fit"]):
             print(f"  {row['status']} {row['fit']} -> {status} {rating['fit']}  {row['company'][:24]} | {row['title'][:55]}")
             changed += 1
@@ -320,7 +332,7 @@ def main() -> int:
             RATINGS.mkdir(parents=True, exist_ok=True)
             (RATINGS / f"{row['id']}.json").write_text(json.dumps(rating, indent=1), encoding="utf-8")
             row["fit"] = str(rating["fit"])
-            row["status"], row["note"] = decide(rating, profile)
+            row["status"], row["note"] = decide(rating, profile, row.get("locations", ""))
             jf.write_queue(queue_path, queue)  ## After each one: a stopped run keeps what it did
             print(f"  [{n}/{len(todo)}] {row['status']:8} {row['fit']:>2}  {row['company'][:24]} | {row['title'][:60]}"
                   + ("" if desc else "  (no description)"))

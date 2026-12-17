@@ -4,6 +4,13 @@ document.addEventListener("submit", e => {
   e.preventDefault();
   window.__submits++;
   if (window.__invalid) return;   // A form with an error: no confirmation
+  if (window.__humanCode && !document.getElementById("security-code")) {   // Greenhouse's emailed-code step
+    const p = document.createElement("div");
+    p.innerHTML = '<p>A verification code was sent to palmtree@example.com. To submit your application, enter the ' +
+                  '8-character code from the email to confirm you\'re a human.</p><label>Security code <input id="security-code"></label>';
+    document.querySelector("form").appendChild(p);
+    return;
+  }
   setTimeout(() => { document.querySelector("main").innerHTML = "<h1>Thank you for applying!</h1>"; }, 300);
 }, true);
 // A react-select style combobox (Greenhouse): options appear as you type. Picking one shows it beside the search
