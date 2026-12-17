@@ -5,7 +5,8 @@ newgrad-jobs.com and jobright.ai/jobs/recommend, automated. Decided 2026-12-12: 
 Engineer, SWE), picked per job by title; never rewritten. Profile answered 2026-12-12; your answers live
 only in the git-ignored `src/loop/job_data/profile.md`, never in code, tests or docs. Entry level / new grad
 only. Expected salary: `salary_default` when the posting gives no range, else `salary_above_mid_pct` above
-the range's midpoint, capped at its top (`job_finder.salary_answer`). Submitting: Coco, after a dry run of ~5 (§D1).
+the range's midpoint, capped at its top (`job_finder.salary_answer`). Submitting: **Coco submits complete forms herself
+since 2026-12-16** (§1d); anything only you can answer waits on your "needs you" list.
 
 - Step 1: `src/loop/job_data/profile.md` (git-ignored), filled from the resume; `?` marks what you still answer.
 - Step 2: `src/loop/job_finder.py` pulls the SimplifyJobs list into `job_data/jobs.csv` with the
@@ -178,6 +179,197 @@ Eyebot, Affirm: 1 (a free-text project question; pronouns); the rest 2–6, most
 ("Are you an employee of Flutter?", non-competes, onsite days) and profile gaps (address, zip, over 18,
 highest education, pronouns), which are asked once and then remembered.
 
+## 1d. Step 6: she applies on her own, and everything is tracked (2026-12-16)
+
+Asked 2026-12-16: "she doesn't auto apply to the jobs that she can", and "even when I apply manually it doesn't keep
+track". Found: the job server had never run (nothing started it) and the extension wasn't installed, so nothing could
+be logged; Workday applications had no way to be logged at all.
+
+**Tracking.** Coco's app starts the job server (`job_apply_server.serve_in_background`). The Jobs panel shows the
+extension's set-up steps (with the key) until the extension first connects, an **I applied** button on every job
+(Workday too), and a **Needs you** list. Coco has job tools when you talk about jobs (`servers/jobs_server.py`, tool
+group `jobs`): what was sent, record "I applied to X", start applying. Each sent application's answers are saved in
+`job_data/sent/` for interviews.
+
+**Applying.** Three profile settings, each `yes` by your choice and each can go back to `no`:
+- `auto_submit`: in a tab Coco opened ("Start applying", the popup, or her `start_applying` tool; the link carries
+  `#coco-auto`), the extension fills the form and, if no required question is left, clicks the form's own Submit
+  once, waits for the confirmation, logs it, and opens the next job in the same tab within the limits. Tabs you opened
+  yourself are only filled.
+- `attest_standard`: the standard statements are ticked (the information is accurate; you've read the privacy policy,
+  notice or terms). Never a background or drug check, arbitration, a non-compete, texts or calls, or a signature.
+- `consent_background_check`: a box consenting to a background or drug check is ticked, but not if it also agrees
+  to arbitration, texts or calls, a non-compete or a signature.
+- `draft_written`: required written questions ("Why do you want to work here?") are drafted by Claude (Claude Code CLI,
+  Sonnet, `job_writer.py`) from your resume and the posting only. If the resume can't answer it honestly, nothing comes
+  back and it stays yours. Facts about you are never drafted. This sends the resume and posting to Anthropic.
+
+**Never:** a CAPTCHA is never solved or worked around (a visible one puts the job on "needs you"). Pacing, by your
+choice (2026-12-16): up to 20 a day, a random 1 to 5 minutes between applications (`min_minutes_between`,
+`max_minutes_between`), and a short uneven pause (0.15 to 0.6 s) between fields while she fills a form. These limits
+are our own guesses; no site publishes a safe rate. A form that doesn't confirm within 45 s goes to "needs you" as
+"check whether it went through".
+
+**On the 18 real ready forms (read only, 2026-12-16):** 5 would go through on their own (FullStory, Eyebot, Machina
+Cognita, Baba, DHI Group); 12 need you, mostly company-specific questions and 4 profile gaps (pronouns, address, zip,
+highest education) that are asked once and then remembered; 1 page showed no form. Tests: 25 answer, 21 server, 13
+browser (5 auto-submit), 2 job-tool tests.
+
+## 1e. Questions she can't answer: Claude decides, or you're told (2026-12-16)
+
+Asked 2026-12-16: "she should flag it, send the request to you, and then you evaluate it. If you can make a
+determination do it, and save that determination for further uses. If not, have a way for her to alert me."
+
+- **Rules first** (`job_answers.py`): new wordings learned the same day: "Are you an employee of X / employed by X?"
+  is `previously_worked_here` (always No); "open to working out of the X office?" is `willing_to_relocate` (Yes).
+  "Are you currently employed?" (no company) and "can you currently commute" stay out of these rules.
+- **Then Claude** (`job_resolver.py`, `resolve_with_claude: yes`): each required question the rules left empty (not a
+  statement, not a written one, not an upload) goes to Claude (Sonnet, Claude Code CLI) with the profile (contact
+  details removed), earlier answers and resume. It answers only when the facts settle it (a re-wording, something
+  worked out from them like commuting distance from your city) and otherwise says why it's yours: preferences,
+  consents, agreements, relationships, past applications, anything you sign. Its answers go into `answers.md` with
+  a `# Claude decided (date): reason` line above, so they're reused and you can check or delete each one.
+- **Then you:** the job goes on "needs you", Coco says so in the chat (which job, which questions), and the Jobs
+  panel lists each question once with a box or the form's own choices. Your answer is saved (`# You answered`) for
+  every later form, and a job that was waiting only on answers goes back in her queue. A statement you sign can't be
+  answered ahead: that job stays yours to open and send.
+
+**Dry run on the 18 real forms (nothing saved or sent):** 8 would now go through on their own (5 before the label
+fix and these rules). Claude decided 7 questions (US residence, distance from offices, commuting, school, education,
+work authorization) and left 15 to you (drug test, onsite days, past applications, relatives, pronouns, address,
+"top technical strength", travel, a vehicle).
+
+## 1f. Your "normally no", and a review of the whole pipeline (2026-12-16)
+
+You said: highest completed education is the B.S. (the M.S. is nearly done), no non-compete, no opt-ins, and "when it
+asks for those kinds of personal questions the answer is normally no".
+- **Profile:** `highest_education`, `bound_by_agreement: No`, `opt_in_updates: No`, `personal_questions_default: No`.
+- **Rules** (`job_answers.personal_answer`, asked before the statements because these use words like "agreement"):
+  agreements with an employer get No; an opt-in box is left unticked and an opt-in question gets No; "have you
+  applied here before?" is answered from her own log (`applied_here`, filled in by the server per company).
+- **Claude** applies `personal_questions_default` to the rest of the yes/no questions about your circumstances
+  (conflicts of interest, outside work, government ties...). Criminal history and anything you sign stay yours.
+- The Massachusetts lie-detector notice is a standard statement; Greenhouse's education dates ("End date month") are
+  your graduation month and year.
+
+**Review** (four Sonnet reviewers, then fixes, each with tests):
+- Answers: "authorized to work without sponsorship" now gets your authorization (it got the sponsorship answer);
+  "ever worked with Python" is no longer "worked at this company"; "able to obtain a clearance", "failed a drug test",
+  "current salary", "mobile development" and a free-text "Citizenship" are no longer answered from the wrong key; a
+  choice "No" no longer picks "Not sure".
+- Server: one lock per data folder (the app and its server had separate ones); typed written answers aren't reused
+  at other companies; Greenhouse embeds with a job id in the link are told apart; a bad profile number or log row no
+  longer breaks it; manual applications aren't logged twice; skipped and sent jobs leave the "needs you" list.
+- Extension: a "thanks" page that loads after Submit is logged (it used to be lost and stall the run); Fill pressed
+  twice submits once; only the page itself acts, never a frame in it; one wait timer at a time; required fields are
+  read back before Submit; a `#coco-auto` link only submits for a ready job on your list; a page with no form goes on
+  "needs you" instead of stalling.
+- Coco: the jobs tools load for job talk only ("cron job" and "apply the patch" don't count any more); the start-up
+  tool check now runs with thinking off, like her real replies.
+- Found on the real forms: Greenhouse puts a hidden "required" twin under each dropdown, and a heading above one made
+  it look like a question (nCino): such twins are ignored. A closed posting redirects to the company's board ("no
+  longer open"): it's skipped and the run goes on, instead of filling the job-alert box.
+
+**Antigravity review** (two rounds, `.claude/skills/antigravity`): round 1 found 13 problems and all were fixed. Among
+them: signature fields typed for you, consents bundled with waivers or promotions ticked, "work in the US without
+sponsorship" answered No, a page able to forge the extension's "submitted" note, and a race between processes on the
+job files. Round 2 confirmed 11 fixes and found 7 smaller gaps (more signature and consent wordings, office-days read
+as relocation, "require remote", a late-rendering thanks page, a tab left in auto mode), all fixed. Tests: 563 pass.
+
+**Dry run on the 18 real forms (nothing saved or sent):** 17 would now go through on their own; the 18th (Alarm.com)
+has closed and would be skipped. Claude decided 11 questions, among them "top technical strength" (Python) and
+"previously employed at Affirm" (No). Tests: 545 pass.
+
+## 1g. The first real run: Greenhouse's dropdowns (2026-12-16)
+
+You started applying and she "went through the same one over and over, and didn't fill them in". Found:
+- Chrome was still running the old extension: Chrome doesn't reload an unpacked extension when its files change.
+- Every Greenhouse dropdown was left empty, on the old and the new code alike. Those dropdowns open only for real key
+  presses. They ignore events a script sends, though plain text boxes take those fine. The test pages imitated them
+  too kindly, and the read-only dry run never filled anything.
+
+**Fix** (extension 0.3.0):
+- The extension types into the dropdowns, and picks from them, as real input through Chrome's debugger: the new
+  `debugger` permission, on that tab only, released after each form. While it's attached, Chrome shows "Coco job
+  applications started debugging this browser".
+- Before asking Coco, she opens each dropdown to read its choices, so the answer is one of them ("Master's Degree",
+  not "M.S. in Computer Science").
+- An option is picked with the arrow keys and Enter; a click on it didn't always take.
+- A city search ("Springfield, IL") matches "Springfield, Illinois, United States".
+- On the real DMC form (filled in a test browser, never submitted), all 13 dropdowns and every required field filled.
+
+The two DMC jobs went back to "ready". The University of Dayton campus posting was skipped: it's for that school's
+students, and it would have used the second DMC application allowed in 30 days.
+
+## 1h. She wasn't submitting: the page redrew itself, and Claude now fixes her first (2026-12-16)
+
+The DMC and nCino forms came back "required fields still empty after filling", with every dropdown empty, though
+the same code filled them in a test browser. Found by running the real extension (its background and Chrome's
+debugger) in a test Chrome:
+- Greenhouse's page is drawn twice: once as sent, then again by React when its scripts start. If anything was added
+  to the page before then, the second draw doesn't match, and React throws the whole page away and draws it again
+  (React error #418). The extension's panel counted as an addition. So whatever she filled before the redraw was
+  gone, and the read-back found the fields empty.
+
+**Fix** (extension 0.4.0):
+- She waits for the page to settle before touching it: loaded, then nothing changing for a second, capped at 10.
+- If a page redraws itself anyway, the panel goes back. A fill that was running starts over on the new page, and
+  only that one is ever submitted.
+- On the real DMC form, with the real extension: 25 filled, all 13 dropdowns and the resume. Only 3 optional fields
+  were left, so with `auto_submit: yes` she'd have sent it.
+
+**Claude looks first** (`job_fixer.py`, `fix_with_claude: yes`). You asked: "if she runs into an issue, she
+defaults to you and you try to find and fix the issue, if not it should report to me".
+- **Which stops count.** Only those that look like her own bug: an answer she had that the page wouldn't take,
+  required fields still empty after filling, or no Submit button found. Questions only you can answer, CAPTCHAs,
+  closed postings and an unconfirmed Submit (it may have gone through) still come straight to you.
+- **What goes to Claude.** The extension sends a snapshot of the failed fields: their markup, the options, and
+  what she picked. Your typed answers stay in the browser. Your contact details and demographics are blanked on
+  this PC before anything is sent.
+- **Where Claude works.** Claude Code (Sonnet, at most $2 a look) gets a throwaway copy of the repo with no
+  git-ignored files in it. It can read the copy, edit only the copy's `src/loop`, and check syntax. It has no
+  web, no MCP servers and no other commands.
+- **When a change is kept.** All four must hold:
+  - it only touches `extension/content.js`, `job_answers.py` and the tests
+  - its added lines bring in nothing that reaches out: imports, network, files, URLs, `chrome.*`, eval
+  - it's 300 lines or fewer, and the whole test suite passes in the copy
+  - it applies cleanly to your working tree, where it stays uncommitted for you to see in git
+- **What happens next.** If the change is kept, the job goes back on the list and you get a chat notice saying
+  what changed. A fix to `job_answers.py` takes effect at once. A fix to the extension makes it reload itself at
+  its next "next job". If the change isn't kept, the job is yours as before, with Claude's diagnosis in the
+  notice, and any change it made is saved in `job_data/issues/`.
+- **Limits.** One look per job, 3 a day, one at a time.
+- **Tested.** A live run on a throwaway repo with a planted dropdown bug took 14 s and $0.04; Claude found the
+  bug, and its fix passed the checks and was applied. That run also caught a real problem: a relative edit rule
+  doesn't match Windows paths, so the rule is now the copy's absolute path.
+
+Also: education start dates (`education_start`; the B.S. ran Aug 2022 to Jan 2025), and "who referred you?" gets
+"N/A" (`referred_by` if someone ever does).
+
+## 1i. The second real run: Lever sent, Greenhouse didn't, and windows everywhere (2026-12-16)
+
+Global Lending Services (Lever) went through, her first. The Greenhouse forms stopped again, and the app opened
+console windows over and over. Found, in order:
+- **The check before Submit read Greenhouse's dropdowns wrong.** A picked choice shows beside the search box, and
+  the box itself is empty again, so every filled dropdown read as empty. Claude's first look (job_fixer) found this
+  from the snapshot your run sent, and its fix was right. The test forms' dropdowns now behave the same way, with a
+  test that fails without the fix.
+- **The windows.** Inside Coco's app, Python runs as `pythonw.exe`, which has no console. Every command the fixer
+  ran (git, Claude Code, the test suite and everything the tests start) opened a window of its own. All of them now
+  run hidden, and the fixer's test run uses `python.exe`, whose hidden console its children share. Closing the app
+  had killed the fixer mid-way: a look cut short now starts again when the app starts.
+- **Her panel sat over Greenhouse's Submit button** (both at the bottom right), so her real click hit the panel.
+  Nothing happened, and she waited on "Submitting..." for good. The panel is now hidden during a real click, she
+  clicks only when the button is what's under the point, and a Submit click that doesn't register is made again
+  directly. A message to the extension that gets no answer stops waiting after 20 s.
+- **A city search can take seconds:** she now waits up to 6 s for suggestions (2.5 s before).
+- **Tracking:** each application that goes through now shows in the chat ("Sent: ... (n today)"), refreshes the
+  Jobs panel's Sent list, and goes in the activity log. jobs.csv and applications.csv already recorded it.
+
+Checked on the real DMC form with the real extension and auto-submit on. Everything filled, Claude settled the
+judgment questions, and she clicked Submit. The test browser blocked the application's POST to Greenhouse inside
+the page, so nothing was sent.
+
 ## 2. What she must never do (enforced in code)
 
 | Rule | Why |
@@ -185,6 +377,7 @@ highest education, pronouns), which are asked once and then remembered.
 | Never invent an answer. A question the profile doesn't answer → she stops and asks you, and the answer is saved for next time | Applications carry legal statements (work authorization, "I certify this is accurate") |
 | Never change facts on your resume. Tailoring, if you want it (§D3), only reorders and picks from what's true | A fabricated skill gets found in the interview |
 | Never solve or get around a CAPTCHA, and never use a site whose terms ban bots | Your accounts, and it's their rule |
+| Submit only in a tab Coco opened, only with `auto_submit: yes`, only with no required question left (§1d) | You decided 2026-12-16; anything uncertain waits for you |
 | Never create accounts on your behalf (Workday, iCIMS, Taleo). Those jobs go to a "do these yourself" list | Passwords and terms you agree to are yours |
 | At most 10 a day, one at a time, at least 4 minutes apart, in a normal visible browser (not headless) | Bursts of submissions are what bot detection looks for |
 | At most 2 applications to one company per 30 days; never the same posting twice | Recruiters see every application from you to their company; some companies cap it |
@@ -210,15 +403,15 @@ highest education, pronouns), which are asked once and then remembered.
 | 3 | Matcher: filters + fit score with reasons | On 30 listings you label yes/no, it agrees on most and never passes a hard-filter fail |
 | 4 | Chrome extension + `job_apply_server.py` for Greenhouse, Lever, Ashby: fills, uploads, highlights what's left, logs after your Submit | **Built 2026-12-12.** Test forms filled correctly (6 browser tests); on the 13 real ready forms (read, never typed into) it fills 5–23 fields each and leaves 0–6 required questions |
 | 5 | You submit; tracker + Gmail status | 5 real applications end to end, each checked by you |
-| 6 | ~~Auto-submit~~ Dropped: every form has bot detection on submit (§1c) | |
+| 6 | Auto-submit, tracking (§1d) | **Built 2026-12-16.** On your say-so, after the dry run on the real forms |
 
 Evals never press Submit on a real site. Fixture forms are our own HTML copies of the standard
 layouts, scored field by field.
 
 ## D. Decisions for you
 
-1. **Who presses Submit?** (a) You, after Coco fills it (suggested, at least to start); (b) Coco, within
-   a daily cap, only when every answer came straight from your profile; (c) Coco always.
+1. ~~Who presses Submit?~~ Decided 2026-12-16: Coco, when nothing required is left; written answers drafted by
+   Claude from the resume; standard statements ticked (§1d).
 2. **Jobright:** OK to leave it as a site you browse yourself (paste links to her, or use its own
    autofill)? Automating your Jobright account breaks its terms and risks the account, so it isn't in
    this plan.

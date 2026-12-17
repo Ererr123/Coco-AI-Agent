@@ -962,12 +962,22 @@ class StyleExamples(unittest.TestCase):
         self.assertIn("Name only what the tool result above says", contents[-1])        ## Situation note last
         self.assertFalse(any("how Coco sounds" in str(m.get("content")) for m in history))
 
-    def test_chat_gets_examples_straight_away(self):
+    def test_chat_gets_no_examples(self):
+        ## Chat examples were all one-liners, and she started talking in punchlines (2026-12-14)
         agent.host = FakeHost()
         sent = self.script(agent.ModelReply(content="Black.", tool_calls=[]))
         agent.run_agent_traced("how do you take your coffee?", [{"role": "system", "content": "sys"}])
-        self.assertIn("Black. Always.", sent[0][-2]["content"])
+        self.assertFalse(any("how Coco sounds" in str(m.get("content")) for m in sent[0]))
         self.assertEqual(sent[0][-1]["content"], "how do you take your coffee?")
+
+    def test_care_gets_examples_straight_away(self):
+        agent.host = FakeHost()
+        agent.style_bank = lambda: [{"id": "h1", "tags": ["care", "hurting"], "context": "",
+                                     "user": "rough day", "coco": "What happened?"}]
+        sent = self.script(agent.ModelReply(content="What happened?", tool_calls=[]))
+        agent.run_agent_traced("I had a bad day", [{"role": "system", "content": "sys"}])
+        self.assertIn("What happened?", sent[0][-2]["content"])
+        self.assertEqual(sent[0][-1]["content"], "I had a bad day")
 
     def test_task_turns_get_no_examples(self):
         ## She copied example file names as if list_notes had returned them

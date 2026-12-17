@@ -35,9 +35,30 @@
                    "programming", "python", "javascript", "typescript", "java", "rust", "golang", "c++", "c#",
                    "npm", "pip", "package", "function", "compile", "compiler", "open-source", "open source"],
       "patterns": ["(?<![\\w/.])(?!(?:and/or|either/or|n/a|w/o|km/h|notes)(?![\\w-]))[a-z][\\w-]*/(?=[\\w.-]*[a-z])[\\w-]+(?:\\.[\\w-]+)?(?![\\w/])"]
+    },
+    "jobs": {
+      "description": "the user's job applications: what was sent, recording one they sent themselves, and starting to apply",
+      "servers": ["jobs"],
+      "keywords": ["applied", "applying", "recruiter", "recruiters", "workday", "greenhouse", "ashby", "cover letter",
+                   "job hunt", "job search", "job application", "job applications"],
+      "patterns": ["\\b(?:new|next|any|more|my|the|a|this|that|these|those|which|what|dream|entry.level|software|engineering)\\s+jobs?\\b(?!\\s+(?:queue|scheduler|runner|failed|id))",
+                   "\\bjobs?\\s+(?:at|for|in|near|from|posting|postings|listing|listings|offer|offers|board|boards|list)\\b",
+                   "\\bapply\\s+(?:to|for|at)\\b(?!\\s+(?:the|this|a|all)\\s+(?:patch|diff|change|fix|commit|file|migration))",
+                   "\\bmy\\s+(?:resume|cv|applications?)\\b", "\\binterview(?:s|ed|ing)?\\b"]
     }
   },
   "servers": {
+    "jobs": {
+      "description": "Coco's job tools (jobs_server.py, phase 11): reads the job list and application log in job_data/, records applications, opens the next job in the browser for the Chrome extension.",
+      "command": "{python}",
+      "args": ["{here}/servers/jobs_server.py", "--job-data", "{here}/job_data"],
+      "tools": {
+        "job_applications": {"arg_descriptions": {"days": "How far back to list sent applications, in days."}},
+        "mark_job_applied": {"arg_descriptions": {"company": "The company's name, as the user said it.",
+                                                  "title": "Words from the job title, if the user gave any."}},
+        "start_applying": {}
+      }
+    },
     "notes": {
       "description": "Official MCP filesystem server, limited to the notes folder. Reviewed version, pinned.",
       "command": "npx",

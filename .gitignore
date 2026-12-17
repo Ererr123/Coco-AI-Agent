@@ -59,3 +59,9 @@ src/loop/ui/avatar/
 *.vroidcustomitem
 *.vrm
 *.xwear
+
+# ---- Claude Code ----
+# Antigravity review results, briefs and task patches (.claude/skills/antigravity)
+.claude/agy/
+# Your own Claude Code permission choices on this machine
+.claude/settings.local.json

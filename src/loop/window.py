@@ -301,21 +301,81 @@ class Core:
         return job_apply_server.Desk(self.data_dir or jf.DATA)
 
     def jobs(self) -> dict:
+        import job_apply_server
         import job_finder as jf
         try:
             desk = self._desk()
             queue_rows, log = desk.queue(), desk.log()
             status, nxt = desk.status(), desk.next_job()
+            p = desk.profile()
+            key = job_apply_server.token_for(desk.data)
         except Exception as e:   ## No job_data yet: the panel says so
             return {"error": f"{type(e).__name__}: {e}"}
         def row(r):
             return {k: r.get(k, "") for k in ("id", "company", "title", "fit", "ats", "resume", "locations", "url", "note")}
         ready = [r for r in queue_rows if r["status"] == "ready"]
-        ready.sort(key=lambda r: -int(r.get("fit") or 0))
-        return {"status": status, "wait": nxt.get("wait"),
+        ready.sort(key=lambda r: -job_apply_server.num(r, "fit", 0))
+        auto = (p.get("auto_submit") or "").strip().lower() in ("yes", "y", "true")
+        return {"status": status, "wait": nxt.get("wait"), "auto": auto,
+                "connected": (desk.data / "extension_seen.txt").exists(),
+                "key": key,
+                "extension": str(Path(job_apply_server.__file__).resolve().parent / "extension"),
+                "needs": [row(r) for r in queue_rows if r["status"] == job_apply_server.NEEDS_YOU],
+                "questions": desk.questions(),
                 "fill": [row(r) for r in ready if r["ats"] in jf.FILLABLE],
                 "yourself": [row(r) for r in ready if r["ats"] not in jf.FILLABLE],
                 "sent": [{k: r.get(k, "") for k in ("time", "company", "title", "fit")} for r in reversed(log)][:20]}
+
+    def start_applying(self) -> dict:
+        """Opens the best ready job in your browser, marked for Coco: the extension fills it, submits it if it's
+        complete (and auto_submit allows it), and goes on to the next one in the same tab."""
+        nxt = self._desk().next_job()
+        if "job" not in nxt:
+            return {"ok": False, "wait": nxt.get("wait")}
+        webbrowser.open(nxt["job"]["url"].split("#")[0] + "#coco-auto")
+        self.activity("Started applying", f"{nxt['job']['company']}: {nxt['job']['title']}")
+        return {"ok": True}
+
+    def answer_question(self, label: str, value: str) -> dict:
+        """Your answer to a question she was stuck on: saved for every form, and jobs waiting only on it go back."""
+        out = self._desk().answer_question(label, value)
+        if out.get("saved"):
+            self.activity("You answered", f"{label[:80]} => {value[:40]}")
+        return out
+
+    def needs_you(self, row: dict, questions: list[dict], reason: str) -> None:
+        """The job server's alert: she couldn't finish an application. Said in the chat, so you see it."""
+        mine = [q["label"] for q in questions if not q.get("statement")]
+        signed = [q["label"] for q in questions if q.get("statement")]
+        lines = [f"Stuck on **{row['title']}** at **{row['company']}**: {reason}."]
+        if mine:
+            lines.append("I need you for: " + "; ".join(f"\"{l[:90]}\"" for l in mine[:5])
+                         + (" (and more)" if len(mine) > 5 else "") + ". Answer them in **Jobs → Needs you** and I'll "
+                         "remember them for every form after this one.")
+        if signed:
+            lines.append("There's also something you have to tick yourself on the form, so that one's yours to send.")
+        self.push({"type": "notice", "text": " ".join(lines)})
+        self.activity("Needs you", f"{row['company']}: {reason}")
+
+    def applied(self, company: str, title: str, today: int) -> None:
+        """The job server's news: an application went through (logged in applications.csv)."""
+        self.push({"type": "notice", "text": f"Sent: **{title}** at **{company}** ({today} today)."})
+        self.activity("Applied", f"{company}: {title}")
+
+    def fixed(self, row: dict, result: dict) -> None:
+        """The job server's other alert: something stopped her, and Claude fixed it (job_fixer.py)."""
+        change = (result.get("change") or result.get("diagnosis") or "").strip()
+        self.push({"type": "notice", "text": f"Hit a snag on **{row['title']}** at **{row['company']}**, and Claude fixed "
+                   f"it{': ' + change if change else ''}. I'll try that one again. The change is in your working tree, "
+                   "not committed, if you want to look."})
+        self.activity("Claude fixed", f"{row['company']}: {', '.join(result.get('files') or [])}")
+
+    def mark_applied(self, job_id: str) -> dict:
+        """You applied yourself (Workday, the company's site): logged like any other application."""
+        out = self._desk().mark_applied(job_id)
+        if out.get("logged"):
+            self.activity("You applied", job_id)
+        return {"ok": bool(out.get("logged"))}
 
     def open_job(self, job_id: str) -> dict:
         """Opens the posting in your default browser, where the Chrome extension fills it. You press Submit."""
@@ -332,7 +392,7 @@ class Core:
         row = next((r for r in desk.queue() if r["id"] == job_id), None)
         if not row:
             return {"ok": False}
-        return {"ok": desk.skip(row["url"], reason).get("skipped", False), **self.jobs()}
+        return {"ok": desk.skip(row["url"], reason).get("skipped", False)}
 
 
 class Api:
@@ -402,6 +462,15 @@ class Api:
 
     def skip_job(self, job_id):
         return self._app.core.skip_job(job_id)
+
+    def start_applying(self):
+        return self._app.core.start_applying()
+
+    def mark_applied(self, job_id):
+        return self._app.core.mark_applied(job_id)
+
+    def answer_question(self, label, value):
+        return self._app.core.answer_question(label, value)
 
     def to_window(self):
         self._app.to_window()
@@ -683,6 +752,14 @@ class App:
         self.main.events.shown += self._dark_title_bar
         self.main.events.closed += self.quit
         threading.Thread(target=self._sender, daemon=True).start()
+        ## The job server the Chrome extension talks to (fills, logs applications): runs while she does
+        try:
+            import job_apply_server
+            self._jobs_server = job_apply_server.serve_in_background(on_needs_you=lambda *a: self.core.needs_you(*a),
+                                                                        on_fixed=lambda *a: self.core.fixed(*a),
+                                                                        on_applied=lambda *a: self.core.applied(*a))
+        except Exception:
+            self._jobs_server = None
         self._agent_thread = threading.Thread(target=self._start_agent, daemon=True)
         self._agent_thread.start()
         webview.start(debug=os.environ.get("COCO_WINDOW_DEBUG") == "1",   ## 1: right-click > Inspect

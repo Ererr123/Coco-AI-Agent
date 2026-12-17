@@ -15,8 +15,10 @@ so later steps know which ones Coco can fill. Nothing here applies to anything.
 import argparse
 import csv
 import json
+import os
 import re
 import sys
+import tempfile
 import time
 import urllib.request
 from collections import Counter
@@ -166,12 +168,16 @@ def read_queue(path: Path) -> list[dict]:
 
 def write_queue(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=COLUMNS)
-        w.writeheader()
-        w.writerows(rows)
-    tmp.replace(path)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.stem + ".", suffix=".tmp")   ## Unique: two writers can't collide
+    tmp = Path(name)
+    try:
+        with open(fd, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLUMNS)
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def update(listings: list[dict], profile: dict, queue: list[dict], now: float) -> tuple[list[dict], Counter, int]:

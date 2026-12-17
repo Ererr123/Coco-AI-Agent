@@ -64,11 +64,16 @@ def style_bank() -> list[dict]:
     return _style_cache["entries"]
 ## Extra llama-server sampling settings sent with every model call (evals/voice_samples add DRY here)
 SAMPLING: dict = {}
+## Her own replies skip the model's hidden reasoning. Qwen4 thinks at length before every answer, and her voice
+## waits for it: measured 2026-12-14, 22 s -> 4 s and 45 s -> 21 s for the same answers. The coding worker
+## (code_worker.py) and job matching (job_fit.py) make their own calls and still think. COCO_THINKING=on puts it back.
+THINKING = os.environ.get("COCO_THINKING", "").lower() in ("1", "on", "true", "yes")
 
 ## Dashes are allowed (the user is fine with them). Don't ban dash tokens with logit_bias: when the
 ## model is set on a dash, everything left is junk, and it wrote hair spaces (U+200A) until max_tokens.
 
-SYSTEM_PROMPT_INTRO = "Your job: you are the user's personal assistant. You can read and write files in the user's notes folder."
+SYSTEM_PROMPT_INTRO = ("You live on the user's computer and help with whatever they need: their notes, code, job "
+                       "applications, looking things up. You can read and write files in the user's notes folder.")
 SYSTEM_PROMPT = (
     "Rules (these always win over the persona):\n"
     "0. Your persona sets your tone only. Facts, tool use and these rules stay exactly the same.\n"
@@ -304,9 +309,11 @@ def check_tools_reach_model() -> str | None:
     if not any(t["function"]["name"] == "current_time" for t in tools):
         return "No current_time tool is available (is the 'personal' MCP server running?)."
     try:
-        bare = client.chat.completions.create(model=MODEL, messages=msgs, max_tokens=1, temperature=0)
-        with_tools = client.chat.completions.create(model=MODEL, messages=msgs, tools=tools,
-                                                    tool_choice="auto", max_tokens=200, temperature=0)
+        ## Thinking as in her real turns: with it on by default, the 200 tokens could run out before the tool call
+        think = {"chat_template_kwargs": {"enable_thinking": THINKING}}
+        bare = client.chat.completions.create(model=MODEL, messages=msgs, max_tokens=1, temperature=0, extra_body=think)
+        with_tools = client.chat.completions.create(model=MODEL, messages=msgs, tools=tools, tool_choice="auto",
+                                                    max_tokens=200, temperature=0, extra_body=think)
     except Exception as e:
         return f"Tool request failed: {e}"
     if bare.usage and with_tools.usage:
@@ -743,7 +750,8 @@ def call_model(messages: list[dict], tools: list[dict], on_text=None) -> ModelRe
     ## tool calls are assembled from their pieces. Same result either way, so evals can skip streaming.
     kwargs = dict(model=MODEL, messages=messages, tools=tools, tool_choice="auto",
                   max_tokens=3072,  ## Hard cap on how long any single model response can be: room for a long description
-                  temperature=TEMPERATURE, extra_body=SAMPLING)
+                  temperature=TEMPERATURE,
+                  extra_body={**SAMPLING, "chat_template_kwargs": {"enable_thinking": THINKING}})
     if on_text is None:
         try:
             r = client.chat.completions.create(**kwargs)

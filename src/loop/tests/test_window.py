@@ -197,8 +197,23 @@ class JobsTest(JobBase):
         self.assertFalse(core.open_job("nope")["ok"])
         after = core.skip_job("g1")
         self.assertTrue(after["ok"])
-        self.assertNotIn("g1", [j["id"] for j in after["fill"]])
+        self.assertNotIn("g1", [j["id"] for j in core.jobs()["fill"]])
         self.assertEqual(next(r for r in jf.read_queue(self.data / "jobs.csv") if r["id"] == "g1")["status"], "skipped")
+
+    def test_start_applying_mark_applied_and_the_needs_you_alert(self):
+        events = []
+        core = window.Core(events.append, run_turn=fake_turn(), data_dir=self.data)
+        with mock.patch("webbrowser.open") as opened:
+            self.assertTrue(core.start_applying()["ok"])
+            opened.assert_called_once_with("https://job-boards.greenhouse.io/acme/jobs/5310840008#coco-auto")
+        self.assertTrue(core.mark_applied("w1")["ok"])                     ## Workday, applied on their site
+        self.assertEqual([r["company"] for r in core.jobs()["sent"]], ["Big Co"])
+        ## The job server's alert reaches the chat, naming the job and what she needs
+        row = next(r for r in jf.read_queue(self.data / "jobs.csv") if r["id"] == "g1")
+        core.needs_you(row, [{"label": "Will you take a drug test?*", "statement": False}], "questions only you can answer")
+        notice = next(e for e in events if e["type"] == "notice")
+        self.assertIn("Will you take a drug test?", notice["text"])
+        self.assertIn("Jobs", notice["text"])
 
     def test_no_job_data_is_said_plainly(self):
         with tempfile.TemporaryDirectory() as d:

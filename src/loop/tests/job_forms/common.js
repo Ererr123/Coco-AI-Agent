@@ -6,10 +6,15 @@ document.addEventListener("submit", e => {
   if (window.__invalid) return;   // A form with an error: no confirmation
   setTimeout(() => { document.querySelector("main").innerHTML = "<h1>Thank you for applying!</h1>"; }, 300);
 }, true);
-// A react-select style combobox: options appear as you type, picking one sets the value
+// A react-select style combobox (Greenhouse): options appear as you type. Picking one shows it beside the search
+// box, which is empty again: the box's own value is never the answer
 document.querySelectorAll("[data-combo]").forEach(input => {
+  const box = document.createElement("div");
+  box.className = "select__value-container";
+  input.before(box);
+  box.appendChild(input);
   const list = document.createElement("div");
-  input.after(list);
+  box.after(list);
   input.addEventListener("input", () => {
     list.innerHTML = "";
     const q = input.value.toLowerCase();
@@ -18,7 +23,14 @@ document.querySelectorAll("[data-combo]").forEach(input => {
       d.setAttribute("role", "option");
       d.textContent = o;
       d.style.cssText = "padding:2px;border:1px solid #ccc";
-      d.onclick = () => { input.value = o; input.dataset.picked = o; list.innerHTML = ""; };
+      d.onclick = () => {
+        input.value = "";
+        input.dataset.picked = o;
+        list.innerHTML = "";
+        let shown = box.querySelector(".select__single-value");
+        if (!shown) { shown = document.createElement("div"); shown.className = "select__single-value"; box.insertBefore(shown, input); }
+        shown.textContent = o;
+      };
       list.appendChild(d);
     }
   });

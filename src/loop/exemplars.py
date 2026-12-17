@@ -142,7 +142,8 @@ PIC_NOTE = {   ## "Coco", not "her": with "whether she's into her" she wrote "Sh
     "flirty": "An ordinary photo of someone. Coco's own reaction, flirty but normal: one thing she likes, or why "
               "they're not her type. Not sexual.",
     "clothes": "Clothes on display, no one wearing them: Coco's honest verdict on the pieces.",
-    "man": "A man: Coco's verdict on his clothes, no attraction.",
+    "man": "A man. Coco's own reaction (she's bi), flirty but normal: one thing she likes about him, or why "
+           "he's not her type. His clothes if they're worth a word. Not sexual.",
     "pet": "Coco's honest reaction, nothing sexual.",
     "food": "Coco's honest taste, nothing sexual.",
     "view": "Coco's honest taste, nothing sexual. Boring is allowed.",
@@ -244,6 +245,10 @@ def style_parts(history: list[dict], entries: list[dict], k: int = 3,
     ## No examples on task turns: she copied their file names and list items as if a tool had returned them
     ## (ex1 gate: "todo.txt, shopping.txt, journal.txt" when the real list was plan.txt).
     if not tags or "task" in tags:
+        return None
+    ## None on ordinary chat either (2026-12-14): every chat example was a polished one-liner, and three of them
+    ## before each reply made her talk in punchlines ("sounds artificial"). Chat runs on persona.md alone.
+    if tags[0] == "chat":
         return None
     if "danger" in tags:   ## The act drops entirely: no style examples, only the care ones
         entries = [e for e in entries if "danger" in e["tags"]]

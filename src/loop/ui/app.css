@@ -169,6 +169,11 @@
   .row .t { font-weight: 600; }
   .row .s { font-size: 12px; color: var(--muted); }
   .row .acts { display: flex; gap: 6px; }
+  .asks { display: grid; gap: 8px; margin-bottom: 14px; }
+  .ask { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+  .ask .acts { margin-top: 6px; display: flex; gap: 6px; } .ask input, .ask select { flex: 1; min-width: 0; }
+  .setup { border: 1px solid var(--caramel); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; line-height: 1.5; }
+  .setup ol { margin: 6px 0 6px 18px; padding: 0; } .setup code { font-size: 12px; word-break: break-all; }
   .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); }
 
   .timeline { display: flex; flex-direction: column; gap: 0; margin-bottom: 20px; }

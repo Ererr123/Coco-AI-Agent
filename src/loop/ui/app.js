@@ -193,6 +193,7 @@ function handle(ev) {
     case "approval": showApproval(ev); break;
     case "approval_done": approvalDone(ev); break;
     case "activity": addActivity(ev); break;
+    case "notice": addMsg("coco", md(ev.text)); scrollDown(); if ($("jobsBody").offsetParent) loadJobs(); break;   // Her job alerts (window.needs_you)
     case "problem": banner(ev.text); break;
     case "voice": showVoice(ev); break;
     case "voice_status": $("voiceLine").textContent = ev.text; addActivity({ time: new Date().toLocaleTimeString(), what: "Voice", detail: ev.text }); break;
@@ -345,10 +346,10 @@ function addActivity(ev) {
 }
 
 // ---------- jobs ----------
-function jobRow(j, actions) {
+function jobRow(j, actions, note) {
   const fit = Number(j.fit || 0);
   return `<div class="row"><div class="fit ${fit >= 9 ? "hi" : ""}">${esc(j.fit)}</div>
-    <div><div class="t">${esc(j.title)}</div><div class="s">${esc(j.company)} · ${esc(j.ats)} · ${esc(j.resume)} resume${j.locations ? " · " + esc(j.locations) : ""}</div></div>
+    <div><div class="t">${esc(j.title)}</div><div class="s">${esc(j.company)} · ${esc(j.ats)} · ${esc(j.resume)} resume${j.locations ? " · " + esc(j.locations) : ""}</div>${note ? `<div class="s">${esc(note)}</div>` : ""}</div>
     <div class="acts">${actions}</div></div>`;
 }
 async function loadJobs() {
@@ -356,20 +357,69 @@ async function loadJobs() {
   const body = $("jobsBody");
   if (d.error) { body.innerHTML = `<div class="empty">No job data yet (${esc(d.error)}). Run job_finder.py and job_fit.py first.</div>`; return; }
   const s = d.status;
-  body.innerHTML = `
+  const setup = d.connected ? "" : `
+    <div class="setup"><b>Connect the Chrome extension (once)</b>
+      <ol><li>In Chrome, open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.</li>
+      <li><b>Load unpacked</b> and pick <code>${esc(d.extension)}</code>.</li>
+      <li>Open the extension's <b>Options</b>, paste this key, and press Save: <code class="key">${esc(d.key)}</code>
+        <button class="btn" id="copyKey">Copy key</button></li></ol>
+      Until then, nothing she fills or you send gets tracked automatically (use <b>I applied</b> below).</div>`;
+  const applied = j => `<button class="btn" data-applied="${esc(j.id)}">I applied</button>`;
+  body.innerHTML = `${setup}
     <div class="stats">
       <div class="stat"><div class="n">${s.today} / ${s.cap}</div><div class="l">sent today</div></div>
       <div class="stat"><div class="n" style="font-size:15px">${esc(d.wait || "Go ahead")}</div><div class="l">next one</div></div>
       <div class="stat"><div class="n">${s.ready}</div><div class="l">ready she can fill</div></div>
     </div>
+    <div class="acts" style="margin-bottom:14px"><button class="btn primary" id="startApplying" ${d.wait ? "disabled" : ""}>${d.auto ? "Start applying" : "Open the next job"}</button>
+      <span class="tag">${d.auto ? "she submits complete forms herself, one tab, within your limits" : "she fills, you submit (auto_submit is off)"}</span></div>
+    ${d.needs.length ? `<h3>Needs you <span class="tag">she couldn't finish these alone</span></h3>
+    ${askBlock(d)}
+    <div class="rows">${d.needs.map(j => jobRow(j, `<button class="btn primary" data-open="${esc(j.id)}">Open</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`, j.note)).join("")}</div>` : ""}
     <h3>Ready, best fit first</h3>
-    <div class="rows">${d.fill.map(j => jobRow(j, `<button class="btn primary" data-open="${esc(j.id)}">Open in browser</button><button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None right now.</div>'}</div>
+    <div class="rows">${d.fill.map(j => jobRow(j, `<button class="btn primary" data-open="${esc(j.id)}">Open in browser</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None right now.</div>'}</div>
     <h3>Do these yourself <span class="tag">need an account on their site</span></h3>
-    <div class="rows">${d.yourself.slice(0, 30).map(j => jobRow(j, `<button class="btn" data-open="${esc(j.id)}">Open</button><button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None.</div>'}</div>
+    <div class="rows">${d.yourself.slice(0, 30).map(j => jobRow(j, `<button class="btn" data-open="${esc(j.id)}">Open</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None.</div>'}</div>
     <h3>Sent</h3>
     <div class="rows">${d.sent.map(r => `<div class="row"><div class="fit">${esc(r.fit)}</div><div><div class="t">${esc(r.title)}</div><div class="s">${esc(r.company)} · ${esc(r.time.replace("T", " "))}</div></div><div class="acts"><span class="tag">sent</span></div></div>`).join("") || '<div class="empty">Nothing yet.</div>'}</div>`;
-  body.querySelectorAll("[data-open]").forEach(b => b.onclick = () => api().open_job(b.dataset.open));
-  body.querySelectorAll("[data-skip]").forEach(b => b.onclick = async () => { b.disabled = true; await api().skip_job(b.dataset.skip); loadJobs(); });
+  body.querySelectorAll("[data-open]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().open_job(b.dataset.open); } finally { b.disabled = false; } });
+  body.querySelectorAll("[data-skip]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().skip_job(b.dataset.skip); } finally { b.disabled = false; } loadJobs(); });
+  body.querySelectorAll("[data-answer]").forEach(b => b.onclick = async () => {
+    const box = b.closest(".ask"), field = box.querySelector("select, input");
+    if (!field.value.trim()) return;
+    b.disabled = true;
+    try { await api().answer_question(box.dataset.label, field.value); } finally { b.disabled = false; }
+    loadJobs();
+  });
+  body.querySelectorAll("[data-applied]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().mark_applied(b.dataset.applied); } finally { b.disabled = false; } loadJobs(); });
+  const start = $("startApplying");
+  if (start) start.onclick = async () => { start.disabled = true; await api().start_applying(); setTimeout(loadJobs, 1500); };
+  const copy = $("copyKey");
+  if (copy) copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(d.key); copy.textContent = "Copied"; }
+    catch { copy.textContent = "Select the key and press Ctrl+C"; }
+  };
+}
+
+// Her questions waiting on you, once each even if several jobs ask it: answered here, remembered for every form
+function askBlock(d) {
+  const seen = new Map();
+  const waiting = new Set(d.needs.map(j => j.id));   // Entries for jobs that are done or skipped don't show
+  for (const [id, w] of Object.entries(d.questions || {}))
+    for (const q of waiting.has(id) ? w.questions : []) {
+      const k = q.label.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      if (!seen.has(k)) seen.set(k, { ...q, jobs: [] });
+      seen.get(k).jobs.push(w.company);
+    }
+  if (!seen.size) return "";
+  return `<div class="asks">${[...seen.values()].map(q => {
+    const input = q.statement ? `<span class="tag">tick this on the form yourself</span>`
+      : (q.options || []).filter(o => o && !/^select/i.test(o)).length
+        ? `<select>${["", ...q.options.filter(o => o && !/^select/i.test(o))].map(o => `<option>${esc(o)}</option>`).join("")}</select><button class="btn primary" data-answer>Save</button>`
+        : `<input type="text" placeholder="Your answer"><button class="btn primary" data-answer>Save</button>`;
+    return `<div class="ask" data-label="${esc(q.label)}"><div class="t">${esc(q.label)}</div>
+      <div class="s">${esc([...new Set(q.jobs)].join(", "))}</div><div class="acts">${input}</div></div>`;
+  }).join("")}</div>`;
 }
 
 // ---------- memory ----------
