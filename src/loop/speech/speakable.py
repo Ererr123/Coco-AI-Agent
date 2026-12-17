@@ -62,7 +62,7 @@ class SpeechChunker:
                     ## Keep only a possible partial fence at the end: the rest is code, never spoken
                     self.buffer = self.buffer[-2:] if self.buffer.endswith("`") else ""
                     return out
-                self.buffer = self.buffer[end + 3:].split("\n", 1)[1] if "\n" in self.buffer[end + 3:] else ""
+                self.buffer = self.buffer[end + 3:].lstrip("\r\n")
                 self.in_code = False
                 continue
             fence = self.buffer.find("```")

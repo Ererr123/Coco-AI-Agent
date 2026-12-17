@@ -64,6 +64,25 @@ class Tools(unittest.TestCase):
         self.assertIn("subject: Invoice", out)
         self.assertEqual(self.gmail.calls[0], ("/messages", {"q": "from:palmtree", "maxResults": 10}))
 
+    def test_search_is_short(self):
+        ## Every token is read at ~150 tokens/s: name not address, short date, capped snippet
+        long = message("abc123", "Lunch", PLAIN)
+        long["snippet"] = "word " * 100
+        for h in long["payload"]["headers"]:
+            if h["name"] == "From":
+                h["value"] = "Palmtree Logbook <news@palmtree.example>"
+            if h["name"] == "Date":
+                h["value"] = "Fri, 20 Nov 2026 14:03:11 +0000"
+        out = search_emails(FakeGmail([long]), "x")
+        self.assertIn("from Palmtree Logbook |", out)
+        self.assertNotIn("news@palmtree.example", out)
+        self.assertIn("Fri 20 Nov 2026 14:03", out)
+        self.assertLess(len(out), 260)
+
+    def test_default_is_five(self):
+        search_emails(self.gmail, "x")
+        self.assertEqual(self.gmail.calls[0][1]["maxResults"], 5)
+
     def test_search_caps_result_count(self):
         search_emails(self.gmail, "x", 500)
         self.assertEqual(self.gmail.calls[0][1]["maxResults"], gmail_server.MAX_RESULTS)

@@ -79,6 +79,7 @@ def previous(model: str) -> dict | None:
 
 def main():
     parser = argparse.ArgumentParser(description="Time one realistic Coco conversation.")
+    parser.add_argument("--steps", action="store_true", help="Also print each model call and tool result size")
     parser.add_argument("--personal", action="store_true", help="Add Gmail and GitHub turns (uses mcp_servers.local.json)")
     parser.add_argument("--temperature", type=float, default=0.0,
                         help="Default 0, so reply lengths (and so timings) are comparable between runs")
@@ -132,6 +133,14 @@ def main():
                 print(f"{label:16} {row['wall_s']:5.1f}s {first} {row['steps']:5} {row['read_tokens']:6} "
                       f"{row['cached_tokens']:7} {row['prompt_s']:6.1f}s {row['gen_s']:5.1f}s {gen_rate:>6}  "
                       f"{', '.join(row['tools']) or '-'}{miss}")
+                if args.steps:   ## Where a slow turn's reading went: per model call, and tool result sizes
+                    for c in trace["llm_calls"]:
+                        print(f"{'':18}step {c['step']}: read {c['prompt_n']:5} (cached {c['cache_n']:5}) "
+                              f"in {c['prompt_ms'] / 1000:5.1f}s, wrote {c['gen_n']:4} in {c['gen_ms'] / 1000:5.1f}s")
+                    for tc in trace["tool_calls"]:
+                        result = str(tc.get("result") or "")
+                        size = result if result.startswith("[not logged") else f"{len(result)} chars"
+                        print(f"{'':18}tool {tc['name']}: {size}")
         finally:
             agent.stop_tools()
 

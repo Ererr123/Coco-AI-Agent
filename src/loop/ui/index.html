@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Coco</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="body">
+  <!-- Her stage -->
+  <section class="stage">
+    <div class="avatar-wrap">
+      <img class="avatar" id="placeholder" src="coco-placeholder.svg" alt="Coco">
+      <canvas class="avatar3d" id="avatar3d" hidden></canvas>
+      <button class="add-model" id="addModel" hidden title="Export her from VRoid Studio as a .vrm file, then pick it here">Add her 3D model (.vrm)</button>
+    </div>
+    <div class="status" id="status"><span class="pulse"></span><span id="statusText">Starting…</span></div>
+    <div class="voice" id="voiceControls">
+      <button class="chip" id="listenBtn" title="Listen without the wake word (conversation mode)">&#127908; Listening</button>
+      <button class="chip" id="muteBtn" title="Mute her voice (text only)">&#128264; Voice</button>
+      <button class="chip stop" id="stopBtn" title="Stop talking">&#9632; Stop</button>
+    </div>
+    <div class="voice-line" id="voiceLine"></div>
+  </section>
+
+  <!-- Tabs and panels -->
+  <section class="side">
+    <nav class="tabs" id="tabs"></nav>
+
+    <div class="panel" id="chat">
+      <div id="banners"></div>
+      <div class="messages" id="messages"></div>
+      <div class="composer-wrap">
+        <div class="menu" id="addMenu">
+          <button data-pick="files"><span class="mi">&#128206;</span><span>Upload files<small>Files, code, PDFs, etc.</small></span></button>
+          <button data-pick="photos"><span class="mi">&#128444;</span><span>Photos<small>Uses her vision model to look</small></span></button>
+          <button data-pick="screen"><span class="mi">&#128421;</span><span>Screenshot of my screen<small>Looks at screen</small></span></button>
+          <button data-pick="project" id="pickProject"><span class="mi">&#128193;</span><span>From a project folder<small id="projectNote">A file from a current project she can work in</small></span></button>
+        </div>
+        <div class="composer">
+          <div class="attachments" id="attachments"></div>
+          <textarea id="input" rows="1" placeholder="Ask Coco"></textarea>
+          <div class="controls">
+            <button class="ctl plus" id="plus" title="Add files">+</button>
+            <span class="grow"></span>
+            <button class="ctl mic" id="talkBtn" title="Talk now (no wake word)">&#127908;</button>
+            <button class="send" id="send" title="Send (Enter)">&#10148;</button>
+          </div>
+        </div>
+        <div class="composer-hint">Enter sends · Shift+Enter new line · drop or paste files · type "clear" to start over</div>
+      </div>
+      <div class="drop">Drop files for Coco</div>
+    </div>
+
+    <div class="panel" id="jobs"><div class="scroll" id="jobsBody"><div class="empty">Loading…</div></div></div>
+    <div class="panel" id="activity"><div class="scroll"><h3>What she's doing</h3><div class="timeline" id="timeline"></div></div></div>
+    <div class="panel" id="memory"><div class="scroll" id="memoryBody"><div class="empty">Loading…</div></div></div>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

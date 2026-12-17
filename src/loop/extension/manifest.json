@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Coco job applications",
+  "version": "0.4.2",
+  "description": "Fills job application forms with the answers Coco prepared, and submits the complete ones if you allow it.",
+  "permissions": ["storage", "debugger"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Coco: next job", "default_popup": "popup.html" },
+  "options_page": "options.html",
+  "content_scripts": [{
+    "matches": ["https://job-boards.greenhouse.io/*", "https://boards.greenhouse.io/*",
+                "https://jobs.lever.co/*", "https://jobs.ashbyhq.com/*"],
+    "js": ["content.js"],
+    "all_frames": true,
+    "run_at": "document_idle"
+  }]
+}

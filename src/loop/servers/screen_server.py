@@ -23,6 +23,9 @@ Tools:
                            the first look and stopped after 5 idle minutes. It gets only the screenshot
                            and the question and returns a few sentences, so images never enter Coco's
                            conversation or her prompt cache.
+  look_at_image(file, question)
+                           the same vision worker on a picture attached in her window. Only files in the
+                           uploads folder (--uploads) open: a name, never a path.
 
     python servers/screen_server.py --llama-server path\\to\\llama-server.exe --log-dir path\\to\\logs
 
@@ -268,7 +271,7 @@ class Desktop:
         except ImportError:
             raise ToolError(f"Can't take a screenshot: mss is not installed. {INSTALL_HINT}")
         with mss.mss() as sct:
-            monitors = sct.monitors[1:]
+            monitors = sct.monitors[1:] or sct.monitors[:1]
             if window:
                 cx, cy = (window.rect[0] + window.rect[2]) // 2, (window.rect[1] + window.rect[3]) // 2
                 for m in monitors:
@@ -305,13 +308,17 @@ class Desktop:
 VISION_REPO = "unsloth/Qwen3-VL-8B-Instruct-GGUF"
 VISION_MODEL_FILE = "Qwen3-VL-8B-Instruct-Q4_K_M.gguf"
 VISION_MMPROJ_FILE = "mmproj-F16.gguf"   ## F16, not BF16: Vulkan runs more of the F16 projector on the GPU
-VISION_IDLE_S = 300                      ## Stop the vision model after 5 idle minutes (frees ~6 GB)
+## Stop the vision model after this long unused (frees ~6 GB of RAM). It's started with the screen server
+## (--preload, on in mcp_servers.json) so the first look skips the 9-15 s start; 30 min keeps it warm through a
+## session. COCO_VISION_IDLE_MIN overrides it.
+VISION_IDLE_S = int(float(os.environ.get("COCO_VISION_IDLE_MIN", "30")) * 60)
 VISION_START_TIMEOUT_S = 180
 VISION_ANSWER_TIMEOUT_S = 150
-## The server shrinks bigger screenshots to this budget. Reading it is most of a look's time (~40 tok/s
-## with Coco's model on the GPU): 1024 = ~30 s for a 1080p window, 640 = ~13-18 s, same 6/6 vision evals.
+## The server shrinks bigger screenshots to this budget. Reading it is most of a look's time. CPU-only
+## (2026-12-02): 640 = 18.6 s per look, 448 = 13.6 s, 320 = 10.7 s, all 6/6 vision evals; at 320 the 46 test
+## pictures were described at the same length, with the same minors flags, losing only small details.
 ## Small text suffers first, which is fine: reading text is read_screen_text's job (OCR, under 1 s).
-VISION_IMAGE_MAX_TOKENS = 640
+VISION_IMAGE_MAX_TOKENS = int(os.environ.get("COCO_VISION_IMAGE_TOKENS", "320"))
 VISION_MAX_ANSWER_TOKENS = 300
 
 VISION_SYSTEM = (
@@ -395,6 +402,8 @@ class VisionWorker:
         self.last_used = 0.0
         self.lock = None        ## asyncio.Lock, made inside the server's event loop
         self.idle_task = None
+        self.ready = False      ## Answered a health check since it was started
+        self.started = 0.0
 
     def _command(self) -> list[str]:
         model = find_cached(VISION_REPO, VISION_MODEL_FILE)
@@ -406,7 +415,11 @@ class VisionWorker:
             raise ToolError(f"llama-server not found at {self.llama_server}.")
         return [self.llama_server, "-m", model, "--mmproj", mmproj, "--jinja", "-c", "4096", "-np", "1",
                 "--port", str(self.port), "--host", "127.0.0.1", "-fa", "off",
-                "--image-max-tokens", str(VISION_IMAGE_MAX_TOKENS)]
+                "--image-max-tokens", str(VISION_IMAGE_MAX_TOKENS)] + (
+                ## CPU only by default: any VRAM it took pushed Coco's model out of the 8 GB and halved her speed
+                ## for as long as it ran (speed_bench: 128 s vs 65 s). Even the image encoder alone spilled her into
+                ## shared memory (+0.6 GB) to save ~3 s a look. COCO_VISION_GPU=1 lets it use the GPU.
+                [] if os.environ.get("COCO_VISION_GPU") == "1" else ["-ngl", "0", "--no-mmproj-offload"])
 
     def _healthy(self) -> bool:
         ## Only our own process counts: a server from another Coco on the same port must not
@@ -418,11 +431,9 @@ class VisionWorker:
         except requests.RequestException:
             return False
 
-    async def _ensure_running(self):
-        import asyncio
+    def spawn(self):
+        """Start the vision llama-server without waiting for it (preload). A look waits until it's ready."""
         import subprocess
-        if self.proc and self.proc.poll() is None:
-            return
         import socket
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -438,14 +449,25 @@ class VisionWorker:
                                      stdin=subprocess.DEVNULL, creationflags=0x08000000)   ## CREATE_NO_WINDOW
         if log:
             log.close()   ## The child has its own handle
+        if self.job:
+            ctypes.windll.kernel32.CloseHandle(self.job)
         self.job = _tie_to_this_process(int(self.proc._handle))
-        deadline = time.monotonic() + VISION_START_TIMEOUT_S
+        self.started = time.monotonic()
+
+    async def _ensure_running(self):
+        import asyncio
+        if not (self.proc and self.proc.poll() is None):
+            self.spawn()
+        elif self.ready:
+            return
+        deadline = self.started + VISION_START_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 self.proc = None
                 raise ToolError("The vision model failed to start (see logs/llama-vision.out). "
                                 "read_screen_text still works.")
             if await asyncio.to_thread(self._healthy):
+                self.ready = True
                 return
             await asyncio.sleep(1)
         self.stop()
@@ -459,6 +481,10 @@ class VisionWorker:
             except Exception:
                 self.proc.kill()
         self.proc = None
+        self.ready = False
+        if self.job:
+            ctypes.windll.kernel32.CloseHandle(self.job)
+            self.job = None
 
     async def _stop_when_idle(self):
         import asyncio
@@ -496,7 +522,16 @@ class VisionWorker:
         async with self.lock:
             await self._ensure_running()
             try:
-                return await asyncio.to_thread(self._post, png, question)
+                try:
+                    return await asyncio.to_thread(self._post, png, question)
+                except ToolError:
+                    ## Once (2026-12-02) it died mid-request, silently, with Coco's model also in RAM: start it
+                    ## again and retry once, instead of telling Coco the screen can't be seen
+                    if self.proc and self.proc.poll() is None:
+                        raise
+                    self.proc, self.ready = None, False
+                    await self._ensure_running()
+                    return await asyncio.to_thread(self._post, png, question)
             finally:
                 self.last_used = time.monotonic()
                 if self.idle_task is None:
@@ -527,6 +562,49 @@ async def look_at_screen(desktop: Desktop, worker, question: str, target: str = 
     if MINOR.search(answer):
         answer += "\n" + MINOR_NOTE
     return _cap(f"Looked at {where}:\n{answer}")
+
+
+IMAGE_MAX_PX = 1600   ## Longest side sent to the vision model; it shrinks pictures further itself
+
+
+def _picture_png(uploads: str | None, file: str) -> bytes:
+    """A picture attached in her window, as PNG. Only a file directly in the uploads folder: a name, not a path."""
+    if not uploads:
+        raise ToolError("No uploads folder: pictures can only be attached in her window.")
+    name = (file or "").strip()
+    folder = os.path.realpath(uploads)
+    path = os.path.realpath(os.path.join(folder, name))
+    if not name or os.path.dirname(path) != folder or not os.path.isfile(path):
+        raise ToolError(f"No attached picture called {name!r}. Use the file name given with the attachment.")
+    try:
+        from PIL import Image
+    except ImportError:
+        raise ToolError(f"Can't open pictures: Pillow is not installed. {INSTALL_HINT}")
+    import io
+    try:
+        with Image.open(path) as im:
+            im.thumbnail((IMAGE_MAX_PX, IMAGE_MAX_PX))
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, "PNG")
+    except Exception as e:
+        raise ToolError(f"Couldn't open the picture: {e}")
+    return buf.getvalue()
+
+
+async def look_at_image(uploads: str | None, worker, file: str, question: str) -> str:
+    question = " ".join((question or "").split())
+    if not question:
+        raise ToolError("Say what to look for, e.g. 'what do you think of this?'.")
+    png = _picture_png(uploads, file)
+    try:
+        answer = await worker.ask(png, question[:500])
+    finally:
+        del png
+    if not answer:
+        raise ToolError("The vision model gave an empty answer.")
+    if MINOR.search(answer):
+        answer += "\n" + MINOR_NOTE
+    return _cap(f"Looked at the picture {os.path.basename(file)!r}:\n{answer}")
 
 
 def _is_password(control) -> bool:
@@ -749,7 +827,7 @@ async def _read_all(desktop: Desktop) -> str:
                 + "\n\n".join(sections))
 
 
-def build_server(desktop: Desktop | None = None, worker=None) -> MCPServer:
+def build_server(desktop: Desktop | None = None, worker=None, uploads: str | None = None) -> MCPServer:
     desktop = desktop or Desktop()
     worker = worker or VisionWorker(None, None)
     ## log_level WARNING: the SDK logs failed tool calls (with their text) at INFO
@@ -784,6 +862,12 @@ def build_server(desktop: Desktop | None = None, worker=None) -> MCPServer:
     async def _look_at_screen(question: str, target: str = "") -> str:
         return await look_at_screen(desktop, worker, question, target)
 
+    @server.tool(name="look_at_image", description=(
+        "Look with a vision model at a picture the user attached in the chat, and answer a question about it. "
+        "file: the name given with the attachment. Slower (~15-40 s)."))
+    async def _look_at_image(file: str, question: str) -> str:
+        return await look_at_image(uploads, worker, file, question)
+
     return server
 
 
@@ -795,11 +879,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--llama-server", help="llama-server.exe used for the vision model")
     parser.add_argument("--log-dir", help="folder for the vision llama-server's own output")
+    parser.add_argument("--preload", action="store_true",
+                        help="start the vision model now, so the first look doesn't wait 9-15 s for it")
+    parser.add_argument("--uploads", help="folder of pictures attached in her window (look_at_image opens only these)")
     args = parser.parse_args()
     _dpi_aware()
     worker = VisionWorker(args.llama_server, args.log_dir)
     atexit.register(worker.stop)
-    build_server(Desktop(), worker).run("stdio")
+    if args.preload:
+        try:
+            worker.spawn()
+        except ToolError:
+            pass   ## Not downloaded: the first look says so
+    build_server(Desktop(), worker, args.uploads).run("stdio")
 
 
 if __name__ == "__main__":

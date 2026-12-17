@@ -76,7 +76,8 @@ def remember(path: Path, fact: str, category: str = "Facts") -> str:
     category = next((s for s in MEMORY_SECTIONS if s.lower() == category.strip().lower()), "Facts")
 
     lines = load(path).splitlines()
-    if any(fact.lower() in line.lower() for line in lines if line.startswith("- ")):
+    existing = {DATE_SUFFIX.sub("", line[2:]).strip().lower() for line in lines if line.startswith("- ")}
+    if fact.lower() in existing:
         return "Already remembered."
 
     bullet = f"- {fact} _({datetime.now():%Y-%m-%d})_"

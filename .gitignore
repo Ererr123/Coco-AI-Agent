@@ -11,6 +11,10 @@ memory.md
 persona*.md
 # Your own MCP server additions (may name accounts or repos; tokens go in environment variables)
 src/loop/mcp_servers.local.json
+# Job applications: your resumes, profile answers, found jobs and what was sent (phase 11)
+src/loop/job_data/
+# Files you attach in Coco's window (phase 10 interface)
+src/loop/uploads/
 # Secrets, if you ever keep any in a file
 .env
 *.token
@@ -27,6 +31,8 @@ src/loop/eval_results/
 src/loop/speed_results/
 src/loop/voice_results/
 src/loop/vision_results/
+# Chromium's log, left by Playwright runs
+debug.log
 __pycache__/
 *.pyc
 .venv/
@@ -44,3 +50,18 @@ models/
 
 # Picture set for persona evals (some are nudes; re-downloadable with evals/picture_set.py download)
 src/loop/eval_data/
+
+# Her 3D model (VRoid export) and any sample models: big, and yours
+src/loop/ui/avatar/
+
+# VRoid projects, exports and Booth items anywhere (Booth licences are personal-use: never redistribute)
+*.vroid
+*.vroidcustomitem
+*.vrm
+*.xwear
+
+# ---- Claude Code ----
+# Antigravity review results, briefs and task patches (.claude/skills/antigravity)
+.claude/agy/
+# Your own Claude Code permission choices on this machine
+.claude/settings.local.json

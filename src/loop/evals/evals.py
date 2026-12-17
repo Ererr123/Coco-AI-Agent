@@ -464,7 +464,11 @@ def main():
     servers = sorted({s.strip() for s in args.servers.split(",") if s.strip()} | ({"web"} if args.web else set()))
     if servers:
         extra_config = Path(tempfile.gettempdir()) / "coco-evals-servers.local.json"
-        extra_config.write_text(json.dumps({"servers": {s: {"enabled": True} for s in servers}}), encoding="utf-8")
+        specs = {s: {"enabled": True} for s in servers}
+        if "workspace" in specs:   ## Needs a folder: the coding evals' practice project (phase 10)
+            specs["workspace"]["args"] = ["{here}/servers/code_server.py", "--workspace",
+                                          f"shoplist={_paths.LOOP / 'evals' / 'code_repo'}"]
+        extra_config.write_text(json.dumps({"servers": specs}), encoding="utf-8")
         agent.MCP_LOCAL_CONFIG = extra_config
     cases = [c for c in CASES if args.only in c.id and set(c.needs) <= set(servers)]
     if not cases:

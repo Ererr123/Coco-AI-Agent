@@ -2,6 +2,7 @@
 rem ============================================================================
 rem  Double-click to start Coco: she listens ("hey Coco") and talks, on the Windows default mic and speakers.
 rem  "coco.bat --text" for typing only, "coco.bat --speak" to hear her but type, "--mic"/"--speaker" to pick devices.
+rem  "coco.bat --window" opens her desktop window instead of this console (add --text for typing only).
 rem    1. Checks Python, Node.js (for the notes MCP server) and the Python packages,
 rem       and starts the SearXNG container for web search if Docker Desktop is running
 rem    2. Starts llama-server in its own minimized window (unless it's already running)
@@ -12,14 +13,16 @@ setlocal EnableExtensions
 title Coco
 
 rem ---- Settings. PORT must match BASE_URL in src\loop\agent.py ----
-rem Heretic: the same Qwen3-30B-A3B with its refusals removed (abliterated), same tool use and honesty
-rem in the evals (docs\phase-8-personality-training.md). To go back to the original:
-rem set "MODEL=unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF:Q4_K_M"
-set "MODEL=mradermacher/Qwen3-30B-A3B-Instruct-2507-Heretic-GGUF:Q4_K_M"
+rem Qwen4-35B-A3B Heretic (refusals removed), a local file from synthetic0x/Qwen4-35B-A3B-Heretic-GGUF in
+rem models\qwen4 (git-ignored). Needs a llama.cpp build with Qwen4 (b13171+). 2026-12-13: same eval score as
+rem the Qwen3-30B-A3B Heretic before it (27/29), far better at long in-character answers, ~16 vs ~15 tokens/s.
+rem To go back: set "MODEL=mradermacher/Qwen3-30B-A3B-Instruct-2507-Heretic-GGUF:Q4_K_M" and use -hf instead of -m.
+set "MODEL=models\qwen4\Qwen4-35B-A3B-Heretic-Q4_K_M.gguf"
 rem Not 8080: other software grabs it at boot (here, the PEMHTTPD Apache service from EDB Postgres),
 rem and llama-server then can't start.
 set "PORT=8642"
-set "CONTEXT=16384"
+rem 32k: a few web pages read while she researches overflowed 16k
+set "CONTEXT=32768"
 set "MAX_WAIT_SECONDS=600"
 rem Only copy CPU-held weights to the GPU for reads of 512+ tokens. Below that the copy costs more than
 rem it saves: short reads (a user message, a small tool result) go ~3x faster, long ones are unchanged.
@@ -28,7 +31,12 @@ rem -np 1: one server slot. Coco has one user; with several slots a request can 
 rem that doesn't hold the conversation, and the whole prompt is re-read (minutes, not seconds).
 rem -fa off: flash attention is ~9x SLOWER on this GPU (RX 5700 XT, no matrix cores) once a
 rem conversation is a few thousand tokens long (17 vs 162 tokens/s reading a tool result at 6.5k).
-set "LLAMA_ARGS=-hf %MODEL% --jinja -c %CONTEXT% --port %PORT% -np 1 -fa off --log-file logs\llama-server.log"
+rem On Qwen4 too: 134 vs 102 tokens/s reading 7k, and the cache stays full precision.
+rem Where Qwen4 lives: the small always-used part on the GPU (-ngl 99); the experts in RAM (--n-cpu-moe 40);
+rem its 14 GB n-gram table (per_layer_token_embd) left on disk and read on demand (--lazy-mode on).
+rem --sleep-idle-seconds: after 30 idle minutes the model unloads (7.5 GB -> 0.6 GB RAM). Waking takes ~6 s,
+rem and her first reply after that re-reads her instructions (~40 s); later replies are back to normal.
+set "LLAMA_ARGS=-m %MODEL% --jinja -c %CONTEXT% --port %PORT% -np 1 -fa off -ngl 99 --n-cpu-moe 40 -ot per_layer_token_embd=CPU --load-mode mmap --lazy-mode on --sleep-idle-seconds 1800 --log-file logs\llama-server.log"
 
 rem Run from the repo root, so notes\, memory.md and logs\ are the ones here
 cd /d "%~dp0"
@@ -41,7 +49,7 @@ if not defined COCO_EXAMPLES set "COCO_EXAMPLES=all"
 rem ---- 1. Requirements ----
 where python >nul 2>nul || (echo Python was not found on PATH. Install Python 3.11+ and try again. & goto :fail)
 where npx >nul 2>nul || (echo Node.js was not found on PATH. Install it from https://nodejs.org and try again. & goto :fail)
-python -c "import openai, mcp" >nul 2>nul
+python -c "import openai, mcp, webview" >nul 2>nul
 if errorlevel 1 (
     echo Installing Python requirements...
     python -m pip install -r src\loop\requirements.txt || goto :fail

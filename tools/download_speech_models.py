@@ -5,6 +5,7 @@ Downloads the speech models Coco's voice uses into models/ (git-ignored). Skips 
 
   models/kws/   wake word spotter (sherpa-onnx zipformer, GigaSpeech, 3.3 M params, Apache 2.0)   ~19 MB
   models/vad/   Silero VAD (MIT)                                                                  ~1 MB
+  models/turn/  Smart Turn v3.2, CPU int8 (Pipecat, BSD-2): has the speaker finished?            ~8 MB
   models/stt/   Parakeet TDT 0.6B v2, int8 (NVIDIA, CC-BY-4.0)                                      ~630 MB
   models/kokoro Kokoro-82M int8 + voices (Apache 2.0): the stand-in voice                           ~120 MB
 
@@ -28,6 +29,8 @@ ARCHIVES = [  ## (folder, name it unpacks to, url)
 ]
 FILES = [  ## (path, url)
     ("vad/silero_vad.onnx", f"{SHERPA}/asr-models/silero_vad.onnx"),
+    ("turn/smart-turn-v3.2-cpu.onnx",
+     "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx"),
     ("kokoro/kokoro-v1.0.int8.onnx", f"{KOKORO}/kokoro-v1.0.int8.onnx"),
     ("kokoro/voices-v1.0.bin", f"{KOKORO}/voices-v1.0.bin"),
 ]

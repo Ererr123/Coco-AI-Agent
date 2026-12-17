@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>Acme - ML Engineer</title>
+<main><form>
+  <label>Resume/CV ✱ <input type="file" name="resume" id="resume-upload-input"></label>
+  <label>Full name ✱ <input type="text" name="name" required></label>
+  <label>Email ✱ <input type="email" name="email" required></label>
+  <label>Current location <input type="text" name="location"></label>
+  <label>LinkedIn URL <input type="text" name="urls[LinkedIn]"></label>
+  <ul>
+    <li class="application-question"><div class="application-label">Are you legally authorized to work in the United States? ✱</div>
+      <div><label><input type="checkbox" name="cards[c1][field4]" value="Yes" required> Yes</label>
+           <label><input type="checkbox" name="cards[c1][field4]" value="No" required> No</label></div></li>
+    <li class="application-question"><div class="application-label">When are you available to start? ✱</div>
+      <select name="cards[c1][field3]" required><option>Select ...</option><option>June 7, 2027</option><option>Later</option></select></li>
+    <li class="application-question"><div class="application-label">Tell us about a project you are proud of ✱</div>
+      <textarea name="cards[c1][field7]" required></textarea></li>
+  </ul>
+  <label>Gender <select name="eeo[gender]"><option>Select ...</option><option>Male</option><option>Female</option><option>Decline to self-identify</option></select></label>
+  <label>Veteran status <select name="eeo[veteran]"><option>Select ...</option><option>I am a veteran</option><option>I am not a veteran</option><option>Decline to self-identify</option></select></label>
+  <button type="submit">Submit application</button>
+</form></main>
+<script src="common.js"></script>

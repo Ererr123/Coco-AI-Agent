@@ -100,6 +100,7 @@ class Speaker:
         self.buffered = 0            ## Samples in self.buffer
         self.buffer_lock = threading.Lock()
         self.heartbeat = time.monotonic()   ## Last time the sound card asked for audio
+        self.level = 0.0             ## Loudness (RMS) of the audio the sound card just took: her avatar's mouth
         self.stream = None
         self._open()                 ## Raises if there's no output device at all
         self.timings = []            ## (sentence, seconds to synthesize, seconds of audio): for measuring
@@ -136,6 +137,7 @@ class Speaker:
                 self.buffer.clear()
                 self.buffered = 0
             self.pending = 0
+            self.level = 0.0
             self.idle.set()
 
     def wait(self, timeout: float | None = None) -> bool:
@@ -172,6 +174,7 @@ class Speaker:
                 filled += n
                 self.buffered -= n
         out[filled:] = 0
+        self.level = float(np.sqrt(np.mean(np.square(out[:filled])))) if filled else 0.0
 
     def _synth_loop(self) -> None:
         while True:
@@ -192,11 +195,12 @@ class Speaker:
         gap = np.zeros(int(self.tts.sample_rate * GAP_SECONDS), np.float32)
         while True:
             generation, samples = self.audio.get()
-            if generation != self.generation:
-                continue
-            with self.buffer_lock:
-                self.buffer.append(np.concatenate([samples, gap]))
-                self.buffered += len(samples) + len(gap)
+            with self.lock:
+                if generation != self.generation:
+                    continue
+                with self.buffer_lock:
+                    self.buffer.append(np.concatenate([samples, gap]))
+                    self.buffered += len(samples) + len(gap)
             while generation == self.generation:   ## Until the sound card has taken it all, or stop()
                 with self.buffer_lock:
                     if self.buffered <= 0:

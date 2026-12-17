@@ -125,7 +125,29 @@ def extract_body(payload: dict) -> str:
 
 ## ---------- The tools (plain functions, so they can be tested without a server) ----------
 
-def search_emails(gmail, query: str, max_results: int = 10) -> str:
+## Phase 10 (speed): every token of a result is read at ~150 tokens/s, so summaries are kept short: the
+## sender's name (not the address), a short date, and a 140-character snippet. read_email has the rest.
+SNIPPET_CHARS = 140
+DEFAULT_RESULTS = 5
+
+
+def short_from(value: str) -> str:
+    """'Palmtree Logbook <news@example.com>' -> 'Palmtree Logbook'; a bare address stays as it is."""
+    from email.utils import parseaddr
+    name, address = parseaddr(value)
+    return name.strip().strip('"') or address or value
+
+
+def short_date(value: str) -> str:
+    """'Fri, 20 Nov 2026 14:03:11 +0000' -> 'Fri 20 Nov 2026 14:03'; anything unparseable stays as it is."""
+    from email.utils import parsedate_to_datetime
+    try:
+        return parsedate_to_datetime(value).strftime("%a %d %b %Y %H:%M")
+    except (TypeError, ValueError, IndexError):
+        return value
+
+
+def search_emails(gmail, query: str, max_results: int = DEFAULT_RESULTS) -> str:
     max_results = max(1, min(int(max_results), MAX_RESULTS))
     listing = gmail.get("/messages", q=query, maxResults=max_results)
     ids = [m["id"] for m in listing.get("messages", [])][:max_results]
@@ -137,8 +159,11 @@ def search_emails(gmail, query: str, max_results: int = 10) -> str:
     for message_id in ids:
         m = gmail.get(f"/messages/{message_id}", format="metadata",
                       metadataHeaders=["From", "Subject", "Date"])
-        lines.append(f"- id {message_id} | {header(m, 'Date')} | from {header(m, 'From')} | "
-                     f"subject: {header(m, 'Subject') or '(none)'} | {m.get('snippet', '')}")
+        snippet = " ".join(m.get("snippet", "").split())
+        if len(snippet) > SNIPPET_CHARS:
+            snippet = snippet[:SNIPPET_CHARS].rsplit(" ", 1)[0] + "..."
+        lines.append(f"- id {message_id} | {short_date(header(m, 'Date'))} | from {short_from(header(m, 'From'))} | "
+                     f"subject: {header(m, 'Subject') or '(none)'} | {snippet}")
     return "\n".join(lines)
 
 
@@ -167,8 +192,9 @@ def build_server(gmail) -> MCPServer:
     @server.tool(name="search_emails", description=(
         "Search the user's Gmail. Use plain keywords, e.g. 'Quantum Sky': they match the sender, "
         "subject AND body. Only add operators (from:, subject:, newer_than:7d, is:unread) when the "
-        "user asks for them. Returns ids, senders, dates, subjects and snippets, newest first."))
-    def _search(query: str, max_results: int = 10) -> str:
+        "user asks for them. Returns ids, senders, dates, subjects and short snippets, newest first "
+        "(5 unless the user wants more)."))
+    def _search(query: str, max_results: int = DEFAULT_RESULTS) -> str:
         return search_emails(gmail, query, max_results)
 
     @server.tool(name="read_email", description="Read one email by the id that search_emails returned.")

@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>Job Application for Software Engineer at Acme</title>
+<main><form>
+  <label for="first_name">First Name*</label><input id="first_name" type="text" aria-required="true">
+  <label for="last_name">Last Name*</label><input id="last_name" type="text" aria-required="true">
+  <label for="email">Email*</label><input id="email" type="text" aria-required="true">
+  <label for="country">Country*</label><input id="country" role="combobox" data-combo="Canada|United States|United Kingdom" aria-required="true">
+  <label for="phone">Phone*</label><input id="phone" type="tel" aria-required="true">
+  <div>Resume/CV*</div><label for="resume">Attach</label><input id="resume" type="file">
+  <div>Cover Letter</div><label for="cover_letter">Attach</label><input id="cover_letter" type="file">
+  <label for="q1">Have you previously worked for Acme?*</label><input id="q1" role="combobox" data-combo="Yes|No" aria-required="true">
+  <label for="q2">LinkedIn Profile*</label><input id="q2" type="text" aria-required="true">
+  <label for="q3">Are you willing to submit to a drug test and a background check upon an offer?*</label><input id="q3" role="combobox" data-combo="Yes|No" aria-required="true">
+  <label for="q4">Do you now or in the future require sponsorship to work in the United States?*</label><input id="q4" role="combobox" data-combo="Yes|No" aria-required="true">
+  <label for="q5">What is your target salary range for this role?*</label><input id="q5" type="text" aria-required="true">
+  <div><input type="checkbox" name="q6[]" id="q6" required><label for="q6">I Acknowledge</label></div>
+  <button type="submit">Submit application</button>
+</form></main>
+<script src="common.js"></script>
