@@ -1,0 +1,16 @@
+/* Inter (the interface) and Fraunces (her name, page titles), bundled so the app works offline. Latin only,
+   variable weight. Both SIL Open Font License 1.1: see LICENSE.txt. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(inter.woff2) format("woff2-variations"), url(inter.woff2) format("woff2");
+}
+@font-face {
+  font-family: "Fraunces";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(fraunces.woff2) format("woff2-variations"), url(fraunces.woff2) format("woff2");
+}

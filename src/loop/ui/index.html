@@ -3,59 +3,127 @@
 <head>
 <meta charset="utf-8">
 <title>Coco</title>
+<link rel="stylesheet" href="fonts/fonts.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div class="body">
-  <!-- Her stage -->
-  <section class="stage">
-    <div class="avatar-wrap">
-      <img class="avatar" id="placeholder" src="coco-placeholder.svg" alt="Coco">
-      <canvas class="avatar3d" id="avatar3d" hidden></canvas>
-      <button class="add-model" id="addModel" hidden title="Export her from VRoid Studio as a .vrm file, then pick it here">Add her 3D model (.vrm)</button>
-    </div>
-    <div class="status" id="status"><span class="pulse"></span><span id="statusText">Starting…</span></div>
-    <div class="voice" id="voiceControls">
-      <button class="chip" id="listenBtn" title="Listen without the wake word (conversation mode)">&#127908; Listening</button>
-      <button class="chip" id="muteBtn" title="Mute her voice (text only)">&#128264; Voice</button>
-      <button class="chip stop" id="stopBtn" title="Stop talking">&#9632; Stop</button>
-    </div>
-    <div class="voice-line" id="voiceLine"></div>
-  </section>
+<div class="app">
+  <!-- Left: the sections, icons only -->
+  <nav class="rail" aria-label="Sections">
+    <div class="logo" aria-hidden="true">co</div>
+    <button data-panel="chat" aria-label="Chat" title="Chat">
+      <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.4A8 8 0 1 1 21 12z"/></svg>
+    </button>
+    <button data-panel="jobs" aria-label="Jobs" title="Jobs">
+      <svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+      <span class="dot" id="jobsDot" hidden></span>
+    </button>
+    <button data-panel="activity" aria-label="Activity" title="Activity">
+      <svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+    </button>
+    <button data-panel="memory" aria-label="Memory" title="Memory">
+      <svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-4 10.5V17h8v-3.5A6 6 0 0 0 12 3z"/><path d="M9 21h6"/></svg>
+    </button>
+  </nav>
 
-  <!-- Tabs and panels -->
-  <section class="side">
-    <nav class="tabs" id="tabs"></nav>
-
-    <div class="panel" id="chat">
+  <main class="main">
+    <!-- Chat -->
+    <section class="panel" id="chat">
       <div id="banners"></div>
-      <div class="messages" id="messages"></div>
-      <div class="composer-wrap">
+      <div class="messages" id="messages"><div class="thread" id="thread"></div></div>
+      <footer class="composer-wrap">
         <div class="menu" id="addMenu">
-          <button data-pick="files"><span class="mi">&#128206;</span><span>Upload files<small>Files, code, PDFs, etc.</small></span></button>
-          <button data-pick="photos"><span class="mi">&#128444;</span><span>Photos<small>Uses her vision model to look</small></span></button>
-          <button data-pick="screen"><span class="mi">&#128421;</span><span>Screenshot of my screen<small>Looks at screen</small></span></button>
-          <button data-pick="project" id="pickProject"><span class="mi">&#128193;</span><span>From a project folder<small id="projectNote">A file from a current project she can work in</small></span></button>
+          <button data-pick="files"><svg viewBox="0 0 24 24"><path d="M21 12.5 12.7 20.8a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg>Files</button>
+          <button data-pick="photos"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>Photos</button>
+          <button data-pick="project" id="pickProject"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>From a project</button>
         </div>
         <div class="composer">
           <div class="attachments" id="attachments"></div>
-          <textarea id="input" rows="1" placeholder="Ask Coco"></textarea>
+          <textarea id="input" rows="1" placeholder="Message Coco" aria-label="Message Coco"></textarea>
           <div class="controls">
-            <button class="ctl plus" id="plus" title="Add files">+</button>
+            <button class="ib" id="plus" aria-label="Attach files" title="Attach files">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <button class="ib" id="screenBtn" data-pick="screen" aria-label="Show her your screen" title="Show her your screen">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+            </button>
             <span class="grow"></span>
-            <button class="ctl mic" id="talkBtn" title="Talk now (no wake word)">&#127908;</button>
-            <button class="send" id="send" title="Send (Enter)">&#10148;</button>
+            <button class="ib" id="talkBtn" aria-label="Talk" title="Talk (no wake word)">
+              <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+            </button>
+            <button class="send" id="send" aria-label="Send" title="Send">
+              <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+            <button class="send stop" id="stopBtn" aria-label="Stop" title="Stop" hidden><span></span></button>
           </div>
         </div>
-        <div class="composer-hint">Enter sends · Shift+Enter new line · drop or paste files · type "clear" to start over</div>
-      </div>
+      </footer>
       <div class="drop">Drop files for Coco</div>
-    </div>
+    </section>
 
-    <div class="panel" id="jobs"><div class="scroll" id="jobsBody"><div class="empty">Loading…</div></div></div>
-    <div class="panel" id="activity"><div class="scroll"><h3>What she's doing</h3><div class="timeline" id="timeline"></div></div></div>
-    <div class="panel" id="memory"><div class="scroll" id="memoryBody"><div class="empty">Loading…</div></div></div>
-  </section>
+    <!-- Jobs -->
+    <section class="panel" id="jobs">
+      <div class="page">
+        <header class="page-head">
+          <h1>Jobs</h1>
+          <span class="grow"></span>
+          <label class="search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="jobSearch" type="search" placeholder="Search" aria-label="Search jobs">
+          </label>
+        </header>
+        <div id="jobsBody"><div class="empty">Loading…</div></div>
+      </div>
+    </section>
+
+    <!-- Activity -->
+    <section class="panel" id="activity">
+      <div class="page">
+        <header class="page-head"><h1>Activity</h1></header>
+        <div class="timeline" id="timeline"></div>
+      </div>
+    </section>
+
+    <!-- Memory -->
+    <section class="panel" id="memory">
+      <div class="page">
+        <header class="page-head"><h1>Memory</h1></header>
+        <div id="memoryBody"><div class="empty">Loading…</div></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Right: her, in an arched café window. Only beside the chat -->
+  <aside class="her" id="her">
+    <div class="arch" id="arch">
+      <img class="avatar" id="placeholder" src="coco-placeholder.svg" alt="Coco">
+      <canvas class="avatar3d" id="avatar3d" hidden></canvas>
+      <button class="add-model" id="addModel" hidden title="Export her from VRoid Studio as a .vrm file">Add her 3D model</button>
+      <span class="pill" id="pill" hidden><span id="pillText">Working on it</span><span class="dots"><i></i><i></i><i></i></span></span>
+    </div>
+    <div class="her-bar">
+      <div class="who">
+        <div class="name">Coco</div>
+        <button class="status" id="status"><span class="sdot"></span><span id="statusText">Starting</span></button>
+      </div>
+      <button class="side" id="muteBtn" aria-label="Mute her voice" title="Mute her voice">
+        <svg class="on" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+        <svg class="off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 5M21 9l-5 5"/></svg>
+      </button>
+      <button class="side" id="shrinkBtn" aria-label="Shrink her to the desktop" title="Shrink her to the desktop">
+        <svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Her pop-in: a job alert while you're on another panel -->
+  <div class="pop" id="pop" hidden role="status">
+    <div class="say">
+      <div class="say-text" id="popText"></div>
+      <div class="say-acts"><button class="yes" id="popYes">View</button><button class="no" id="popNo">Later</button></div>
+    </div>
+    <div class="face" id="popFace"></div>
+  </div>
 </div>
 <script src="app.js"></script>
 </body>

@@ -3,57 +3,156 @@
 <head>
 <meta charset="utf-8">
 <title>Coco (mascot)</title>
+<link rel="stylesheet" href="fonts/fonts.css">
 <!-- The desktop mascot: a frameless, transparent, always-on-top window. Click her for the window; drag by the grip;
-     the buttons beside her talk now or open the window.
+     the toolbar under her feet opens the window, talks now, or mutes her.
      On Windows the window is cut to her shape (reshape() below, window.py set_shape), so nothing here may fade out
-     to transparent: no drop shadows or glows, which would be cut off at the edge of the shape. -->
+     to transparent: no drop shadows, glows or blurred edges, which would be cut off at the edge of the shape. -->
 <style>
-  :root { --raised: #2b2018; --line: #3a2c21; --text: #f1e4d1; --muted: #b09a83; --caramel: #c98a4b; }
-  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
-               font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); }
-  .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+  :root {
+    --bg: #2A1E17; --text: #F6EBDD; --btn-bg: #E8C9A4; --btn-text: #2A1E17; --btn-border: #5A4334;
+  }
+  :root[data-time="night"] {
+    --bg: #E8D6BF; --text: #1C1511; --btn-bg: #1C1511; --btn-text: #F6EBDD; --btn-border: #B49A80;
+  }
+  html, body {
+    margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
+    font: 13.5px/1.45 Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text);
+  }
+  .wrap {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: flex-end;
+  }
   .speech {
-    max-width: 230px; margin: 0 10px 6px; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--caramel);
-    padding: 8px 12px; border-radius: 12px 12px 12px 4px; visibility: hidden; transform: translateY(6px); transition: transform .3s; pointer-events: none;
-    display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
+    box-sizing: border-box; max-width: 236px; margin: 0 10px 6px; padding: 12px 14px;
+    background: var(--bg); color: var(--text); border-radius: 18px 18px 6px 18px;
+    font-size: 13.5px; line-height: 1.45; visibility: hidden; transform: translateY(6px);
+    transition: transform .3s; pointer-events: none; z-index: 2;
   }
   .speech.shown { visibility: visible; transform: none; }
+  .speech.has-actions { pointer-events: auto; }
+  .speech-text {
+    display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .speech-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .speech-actions .btn {
+    font-family: inherit; font-size: 13px; border-radius: 9px; padding: 6px 12px; cursor: pointer;
+  }
+  .speech-actions .btn.primary {
+    background: var(--btn-bg); color: var(--btn-text); border: none; font-weight: 600;
+  }
+  .speech-actions .btn.secondary {
+    background: transparent; color: var(--text); border: 1px solid var(--btn-border);
+  }
+  .speech-actions .btn.secondary:hover { background: var(--btn-border); }
   .figure { position: relative; cursor: pointer; }
   .avatar { width: 180px; display: block; animation: breathe 4s ease-in-out infinite; }
   @keyframes breathe { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-3px) } }
-  .avatar3d { width: 220px; height: 400px; display: block; }
+  .avatar3d { width: 220px; height: 350px; display: block; }
   [hidden] { display: none !important; }
-  /* Always shown: the window is cut to her shape, so hovering empty space beside her can't reveal it */
-  .bar { position: absolute; top: 34%; left: -10px; display: flex; flex-direction: column; gap: 6px; z-index: 1; }
-  .bar button, .bar .grip { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--raised);
-                           color: var(--muted); font-size: 15px; display: grid; place-items: center; cursor: pointer; }
-  .bar button:hover { color: var(--text); border-color: var(--caramel); }
-  .bar .grip { cursor: move; font-size: 13px; letter-spacing: -2px; }
+  /* Always shown: the window is cut to her shape, so hovering empty space around her can't reveal it */
+  .toolbar {
+    display: inline-flex; align-items: center; gap: 2px; padding: 4px; margin: 4px 0 6px;
+    border-radius: 999px; background: var(--bg); color: var(--text); z-index: 1;
+  }
+  .toolbar > * {
+    width: 32px; height: 32px; border-radius: 50%; border: none; background: transparent;
+    color: inherit; padding: 0; display: grid; place-items: center;
+  }
+  .toolbar button { cursor: pointer; }
+  .toolbar button:hover { background: var(--btn-border); }
+  .toolbar .grip { cursor: move; }
+  @media (prefers-reduced-motion: reduce) {
+    .speech { transition: none; transform: none; }
+    .avatar { animation: none; }
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="speech" id="speech"></div>
-  <div class="figure" id="figure" title="Click: open her window">
-    <div class="bar" id="bar">
-      <div class="grip pywebview-drag-region" title="Drag to move her">&#8942;&#8942;</div>
-      <button id="talk" title="Talk now">&#127908;</button>
-      <button id="open" title="Open the window">&#9634;</button>
+  <div class="speech" id="speech">
+    <div class="speech-text" id="speechText"></div>
+    <div class="speech-actions" id="speechActions" hidden>
+      <button type="button" class="btn primary" id="noticeShow">Show me</button>
+      <button type="button" class="btn secondary" id="noticeLater">Later</button>
     </div>
+  </div>
+  <div class="figure" id="figure" title="Click: open her window">
     <img class="avatar" id="placeholder" src="coco-placeholder.svg" alt="Coco">
     <canvas class="avatar3d" id="avatar3d" hidden></canvas>
+  </div>
+  <div class="toolbar" id="toolbar">
+    <div class="grip pywebview-drag-region" id="grip" title="Drag to move her" aria-label="Drag to move her">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/>
+        <circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/>
+        <circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>
+      </svg>
+    </div>
+    <button type="button" id="open" title="Open her window" aria-label="Open her window">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="3"/>
+        <line x1="3" y1="10" x2="21" y2="10"/>
+      </svg>
+    </button>
+    <button type="button" id="talk" title="Talk now" aria-label="Talk now">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="9" y="3" width="6" height="11" rx="3"/>
+        <path d="M5 11a7 7 0 0 0 14 0"/>
+        <line x1="12" y1="18" x2="12" y2="21"/>
+        <line x1="8" y1="21" x2="16" y2="21"/>
+      </svg>
+    </button>
+    <button type="button" id="mute" title="Mute her voice" aria-label="Mute her voice" aria-pressed="false">
+      <svg class="icon-unmuted" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"/>
+        <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+        <path d="M18.5 5.5a9 9 0 0 1 0 13"/>
+      </svg>
+      <svg class="icon-muted" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+        <polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5"/>
+        <line x1="22" y1="9" x2="16" y2="15"/>
+        <line x1="16" y1="9" x2="22" y2="15"/>
+      </svg>
+    </button>
   </div>
 </div>
 <script>
   "use strict";
   const api = () => window.pywebview.api;
-  const speech = document.getElementById("speech"), figure = document.getElementById("figure");
-  let text = "", hideTimer = null, avatar = null;
-  function say(t, keep) {
-    speech.textContent = t;
+  const speech = document.getElementById("speech"), speechText = document.getElementById("speechText");
+  const speechActions = document.getElementById("speechActions"), figure = document.getElementById("figure");
+  const toolbar = document.getElementById("toolbar"), talkBtn = document.getElementById("talk"), muteBtn = document.getElementById("mute");
+  let text = "", hideTimer = null, avatar = null, muted = false;
+  function syncTime() {
+    const h = new Date().getHours();
+    document.documentElement.dataset.time = (h >= 19 || h < 7) ? "night" : "day";
+  }
+  syncTime();
+  setInterval(syncTime, 5 * 60 * 1000);
+  function hideSpeech() {
+    clearTimeout(hideTimer);
+    speech.classList.remove("shown", "has-actions");
+    speechActions.hidden = true;
+  }
+  function say(t, keep, ms = 9000, actions = false) {
+    speechText.textContent = t;
+    speechActions.hidden = !actions;
+    speech.classList.toggle("has-actions", actions && !!t);
     speech.classList.toggle("shown", !!t);
     clearTimeout(hideTimer);
-    if (t && !keep) hideTimer = setTimeout(() => speech.classList.remove("shown"), 9000);
+    if (t && !keep) hideTimer = setTimeout(hideSpeech, ms);
+  }
+  function applyVoice(v) {
+    if (!v) return;
+    muted = !!v.muted;
+    talkBtn.hidden = !v.can_listen;
+    muteBtn.hidden = !v.voice;
+    muteBtn.setAttribute("aria-pressed", String(muted));
+    muteBtn.title = muted ? "Unmute her voice" : "Mute her voice";
+    muteBtn.setAttribute("aria-label", muteBtn.title);
+    muteBtn.querySelector(".icon-unmuted").toggleAttribute("hidden", muted);
+    muteBtn.querySelector(".icon-muted").toggleAttribute("hidden", !muted);
   }
   window.coco = {
     receive(events) {
@@ -62,6 +161,8 @@
         else if (ev.type === "text") { text += ev.text; say(text.trim(), true); }
         else if (ev.type === "reply_end") { say((ev.error ? "Something went wrong." : (ev.streamed ? text : ev.text || "")).trim()); }
         else if (ev.type === "approval") { say("I need you to approve something. Click me.", true); }
+        else if (ev.type === "notice") { say(String(ev.text || "").replace(/\*\*/g, ""), false, 20000, true); }
+        else if (ev.type === "voice") { applyVoice(ev); }
         else if (ev.type === "state") {
           figure.classList.toggle("active", ["listening", "speaking", "thinking", "tool"].includes(ev.state));
           if (avatar) avatar.setState(ev.state, ev.detail);
@@ -74,6 +175,10 @@
   };
   // Her 3D model, whole figure, at a lower frame rate than the window (avatar.js); else the placeholder
   window.addEventListener("pywebviewready", async () => {
+    try {
+      const info = await api().hello();
+      if (info && info.voice) applyVoice(info.voice);
+    } catch (e) { console.error(e); }
     const url = await api().avatar();
     if (!url) return;
     try {
@@ -84,7 +189,7 @@
       document.getElementById("placeholder").hidden = true;
     } catch (e) { console.error(e); }
   });
-  // The window is cut to her shape (window.py, set_shape): her outline traced from what's drawn, the round buttons,
+  // The window is cut to her shape (window.py, set_shape): her outline traced from what's drawn, the toolbar pill,
   // and the speech bubble while it shows. Outside that the desktop shows through and takes the clicks.
   const CELL = 1, trace = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   let lastShape = "";
@@ -93,7 +198,9 @@
     if (!w || !h) return;
     trace.canvas.width = w; trace.canvas.height = h;
     trace.drawImage(el, 0, 0, w, h);
-    const a = trace.getImageData(0, 0, w, h).data;
+    let a;
+    try { a = trace.getImageData(0, 0, w, h).data; }
+    catch { return; }   // Opening via file:// taints the canvas with SVG; pywebview serves over http
     for (let y = 0; y < h; y++) {
       let x0 = -1;
       for (let x = 0; x <= w; x++) {
@@ -114,8 +221,8 @@
     if (document.hidden || !window.pywebview || !api().mascot_shape) return;
     const rects = [], canvas = document.getElementById("avatar3d");
     outline(canvas.hidden ? document.getElementById("placeholder") : canvas, rects);
-    for (const b of document.querySelectorAll(".bar > *")) round(b, rects);
-    if (speech.classList.contains("shown")) round(speech, rects, 12);
+    round(toolbar, rects);
+    if (speech.classList.contains("shown")) round(speech, rects, 18);
     const d = devicePixelRatio || 1;
     const px = rects.map(([x, y, w, h]) => [Math.floor(x * d), Math.floor(y * d), Math.ceil(w * d), Math.ceil(h * d)]);
     const key = JSON.stringify(px);
@@ -123,9 +230,17 @@
   }
   setInterval(reshape, 250);
   figure.onclick = () => api().to_window();
-  document.getElementById("bar").onclick = e => e.stopPropagation();
+  toolbar.onclick = e => e.stopPropagation();
+  speech.onclick = e => e.stopPropagation();
   document.getElementById("open").onclick = () => api().to_window();
-  document.getElementById("talk").onclick = () => api().talk_now();
+  talkBtn.onclick = () => api().talk_now();
+  muteBtn.onclick = async () => {
+    const info = await api().set_muted(!muted);
+    if (info && typeof info.muted === "boolean") applyVoice(info);
+    else applyVoice({ voice: !muteBtn.hidden, can_listen: !talkBtn.hidden, muted: !muted });
+  };
+  document.getElementById("noticeShow").onclick = () => { hideSpeech(); api().to_window("jobs"); };
+  document.getElementById("noticeLater").onclick = () => hideSpeech();
 </script>
 </body>
 </html>
