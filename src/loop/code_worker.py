@@ -15,6 +15,7 @@ The worker sees only WORKER_SERVERS' tools, and Coco doesn't see those (agent.to
 loop gets the read tools only.
 """
 import json
+import sys
 import re
 import time
 
@@ -47,6 +48,13 @@ When you have read enough, write your final message in two parts:
 1. Working: go through the relevant code step by step. For a question about a particular case, follow the code for exactly that case, line by line. Use the values evaluate gave you.
 2. Then a line starting with "ANSWER:", followed by the answer for the user: plain sentences, complete but short (at most about 120 words), naming the files and functions involved, no code blocks unless the question asks for code. It must agree with your working."""
 
+
+
+def _check_stop() -> None:
+    """The window's stop button reaches her coder too, between its steps (agent.check_stop; nothing in the console)."""
+    agent = sys.modules.get("agent")
+    if agent is not None:
+        agent.check_stop()
 
 def schema(workspaces: str) -> dict:
     return {"type": "function", "function": {
@@ -81,6 +89,7 @@ def run(raw_args: str, host, client, model: str) -> tuple[str, bool, dict]:
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": ask}]
     answer = None
     for step in range(MAX_STEPS + 1):
+        _check_stop()
         last = step == MAX_STEPS
         kwargs = dict(model=model, messages=messages, temperature=TEMPERATURE, max_tokens=MAX_ANSWER_TOKENS)
         if not last:
@@ -249,6 +258,7 @@ def run_change(raw_args: str, host, client, model: str, approver=None) -> tuple[
                 {"role": "user", "content": task + (f"\n\n(Workspace: {workspace})" if workspace else "")}]
     summary = None
     for step in range(CHANGE_STEPS + 1):
+        _check_stop()
         last = step == CHANGE_STEPS
         kwargs = dict(model=model, messages=messages, temperature=TEMPERATURE, max_tokens=CHANGE_TOKENS)
         if not last:

@@ -105,6 +105,59 @@ class CallModelStreaming(unittest.TestCase):
             self.run_stream([APIConnectionError(request=request)])
 
 
+class StopButton(unittest.TestCase):
+    """The window's stop button (agent.stop_requested): the stream ends between pieces and the turn raises Stopped."""
+    def setUp(self):
+        self.real_client = agent.client
+        self.addCleanup(setattr, agent, "client", self.real_client)
+        self.addCleanup(setattr, agent, "stop_requested", None)
+
+    def test_a_stop_ends_the_stream_between_pieces(self):
+        pieces = []
+        agent.stop_requested = lambda: len(pieces) >= 1
+        agent.client = FakeClient([chunk({"content": "Let me "}), chunk({"content": "check"}), chunk({"content": " that."})])
+        with self.assertRaises(agent.Stopped):
+            agent.call_model([{"role": "user", "content": "hi"}], [], on_text=pieces.append)
+        self.assertEqual(pieces, ["Let me "])
+
+    def test_a_stop_during_a_held_back_call_drops_its_reply_and_tools(self):
+        from unittest import mock
+        flag = []
+        agent.stop_requested = lambda: bool(flag)
+        def held(messages, tools, on_text=None):   ## Step 0 is held back (not streamed): stop lands mid-call
+            flag.append(1)
+            return agent.ModelReply(content="Hello there", tool_calls=[{"id": "c1", "name": "read_email", "arguments": "{}"}])
+        emitted, history = [], [{"role": "system", "content": "s"}]
+        fake_tools = [{"type": "function", "function": {"name": "read_email", "parameters": {}}}]
+        with mock.patch.object(agent, "call_model", held), mock.patch.object(agent, "notify") as notify, \
+                mock.patch.object(agent, "tools_for", lambda h: fake_tools):
+            with self.assertRaises(agent.Stopped):
+                agent.run_agent_traced("hi", history, on_text=emitted.append)
+        self.assertEqual(emitted, [])
+        self.assertNotIn(mock.call("tool", name="read_email"), notify.call_args_list)
+        ## A plain answer, no tools: it isn't shown or kept either
+        flag.clear()
+        def answer(messages, tools, on_text=None):
+            flag.append(1)
+            return agent.ModelReply(content="Hello there", tool_calls=[])
+        with mock.patch.object(agent, "call_model", answer), mock.patch.object(agent, "tools_for", lambda h: fake_tools):
+            with self.assertRaises(agent.Stopped):
+                agent.run_agent_traced("hi", history, on_text=emitted.append)
+        self.assertEqual(emitted, [])
+
+    def test_her_coder_stops_between_steps(self):
+        import code_worker
+        agent.stop_requested = lambda: True
+        with self.assertRaises(agent.Stopped):
+            code_worker._check_stop()
+
+    def test_no_stop_without_the_window(self):
+        agent.stop_requested = None
+        agent.check_stop()   ## The console has no stop button: nothing happens
+        agent.stop_requested = lambda: True
+        with self.assertRaises(agent.Stopped):
+            agent.check_stop()
+
 class ReplyPrinterOutput(unittest.TestCase):
     def test_streamed_reply_is_not_printed_twice(self):
         import io, contextlib

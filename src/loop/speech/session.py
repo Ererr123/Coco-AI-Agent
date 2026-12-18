@@ -253,6 +253,13 @@ class VoiceSession:
         for sentence in sentences:
             self.speaker.say(sentence)
 
+    def read_aloud(self, text: str) -> None:
+        """Says a whole reply again (the window's read-aloud button), cleaned the same way as a live one."""
+        self.stop_speaking()
+        chunker = SpeechChunker()
+        for sentence in chunker.feed(text) + chunker.flush():
+            self.speaker.say(sentence)
+
     def stop_speaking(self) -> None:
         self.speaker.stop()
         with self._chunker_lock:

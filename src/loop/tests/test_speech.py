@@ -431,6 +431,19 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ReadAloud(unittest.TestCase):
+    def test_a_reply_is_read_again_cleaned_and_over_whatever_she_was_saying(self):
+        import threading
+        from unittest import mock
+        from speech.session import VoiceSession
+        from speech.speakable import SpeechChunker
+        s = object.__new__(VoiceSession)       ## No audio devices: a stand-in speaker
+        s.speaker, s._chunker_lock, s.chunker, s._reply_cancelled = mock.Mock(), threading.Lock(), SpeechChunker(), False
+        s.read_aloud("Two **emails** came in. Check them.\n```\nx = 1\n```")
+        s.speaker.stop.assert_called_once()
+        said = [c.args[0] for c in s.speaker.say.call_args_list]
+        self.assertEqual(said, ["Two emails came in.", "Check them.", "I've put the code on screen."])
+
 class MouthLevel(unittest.TestCase):
     ## Her avatar's mouth follows the loudness of what the sound card just took (speaker.level)
     def test_level_is_the_loudness_of_what_played(self):

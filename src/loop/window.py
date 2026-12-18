@@ -96,6 +96,7 @@ def avatar_url() -> str | None:
     return f"avatar/{name}" if (AVATARS / name).is_file() else None
 
 
+
 class Core:
     """Input in, events out. push(event: dict) sends one event to the page (both windows)."""
 
@@ -117,6 +118,7 @@ class Core:
         self._outgoing: dict[str, tuple] = {}   ## key -> (your text, attachments.compose's message, how many)
         self._lock = threading.Lock()
         self.stopping = threading.Event()
+        self.stop_reply = threading.Event()   ## The stop button: agent.stop_requested reads it during a turn
 
     ## ---------- from the page ----------
     def submit(self, text: str, ids: list | None = None) -> None:
@@ -177,7 +179,7 @@ class Core:
         self.push({"type": "approval", "id": approval_id, "kind": kind, "details": details})
         self.state("waiting", "1 change to approve")
         while not pending["done"].wait(0.25):
-            if self.stopping.is_set():
+            if self.stopping.is_set() or self.stop_reply.is_set():   ## Closing or the stop button: that's a no
                 break
         with self._lock:
             self._approvals.pop(approval_id, None)
@@ -254,6 +256,7 @@ class Core:
         voice = self.voice
         if voice:
             voice.stop_speaking()   ## You've moved on: don't finish reading the last reply over the new one
+        self.stop_reply.clear()
         self.state("thinking")
         self.push({"type": "reply_start"})
         streamed = []
@@ -271,6 +274,13 @@ class Core:
             if voice and not self.muted:
                 voice.end_reply(response, streamed=bool(streamed))
             self.push({"type": "reply_end", "text": response, "streamed": bool(streamed)})
+        except self.agent.Stopped:
+            ## Same undo as a failure, but it isn't one: the page keeps what she'd written and marks it stopped
+            del self.history[start:]
+            if voice:
+                voice.stop_speaking()
+            self.push({"type": "reply_end", "text": None, "stopped": True})
+            self.activity("You stopped her reply")
         except Exception as e:
             ## Undo the half-finished turn, as the console does: a dangling tool call breaks every later request
             del self.history[start:]
@@ -426,8 +436,7 @@ class Core:
                 self.activity("Email check failed", out["error"][:120])
             elif out["changes"]:
                 self.push({"type": "notice", "text": "From your email: " + "; ".join(f"**{c}**" for c in out["changes"][:8])
-                           + (f" and {len(out['changes']) - 8} more" if len(out["changes"]) > 8 else "")
-                           + ". It's all under **Jobs → Applied**."})
+                           + (f" and {len(out['changes']) - 8} more" if len(out["changes"]) > 8 else "") + "."})
                 self.activity("Email check", f"{len(out['changes'])} update(s)")
             elif not quiet:
                 self.activity("Email check", f"{out['read']} email(s), nothing new")
@@ -470,8 +479,7 @@ class Core:
                     best = sorted(new, key=lambda r: -jf.weighted_fit(r, p))[:3]
                     self.push({"type": "notice", "text": f"Found **{len(new)}** new job(s) worth a look"
                                + (f", **{len(local)}** in your area" if local else "") + ". Best: "
-                               + "; ".join(f"**{r['title']}** at {r['company']} ({r['fit']})" for r in best)
-                               + ". They're in **Jobs**."})
+                               + "; ".join(f"**{r['title']}** at {r['company']} ({r['fit']})" for r in best) + "."})
                 self.activity("Job search done", f"{len(new)} new ready, {len(local)} in your area")
                 self.push({"type": "jobs-updated"})
             except Exception as e:
@@ -521,6 +529,19 @@ class Api:
     def stop_talking(self):
         if self._app.core.voice:
             self._app.core.voice.stop_speaking()
+        return True
+
+    def stop_reply(self):
+        """The stop button: ends the reply she's writing (at her next step) and her voice."""
+        self._app.core.stop_reply.set()
+        return self.stop_talking()
+
+    def read_aloud(self, text):
+        """A reply's read-aloud button. Works when muted too: you asked for it."""
+        voice = self._app.core.voice
+        if not voice or not str(text or "").strip():
+            return False
+        voice.read_aloud(str(text))
         return True
 
     def set_listening(self, on):
@@ -575,8 +596,16 @@ class Api:
     def answer_question(self, label, value):
         return self._app.core.answer_question(label, value)
 
-    def to_window(self):
+    def to_window(self, panel=None):
+        """Back from the mascot; panel ("jobs") opens that panel, as her job alert's "Show me" does."""
         self._app.to_window()
+        if panel in ("chat", "jobs", "activity", "memory"):
+            self._app._js(self._app.main, f"coco.show({json.dumps(panel)})")
+        return True
+
+    def to_mascot(self):
+        """The shrink button beside her: the same as minimizing the window."""
+        self._app.to_mascot()
         return True
 
     def mascot_shape(self, rects):
@@ -602,7 +631,7 @@ class App:
         self.page_ready = threading.Event()
         self.mascot_mode = False
         self.mascot = None      ## Made the first time you minimize (see _make_mascot)
-        self._mascot_size = (260, 460)
+        self._mascot_size = (260, 580)   ## Room above her for a job alert with buttons; the cut-out shape hides the rest
         self.problems: list[str] = []
         self.voice_problem = None
         import attachments
@@ -763,6 +792,7 @@ class App:
         import agent
         import code_worker
         agent.on_event = self.core.on_agent_event
+        agent.stop_requested = self.core.stop_reply.is_set
         code_worker.approve = self.core.approve
         try:
             if self.prepare:

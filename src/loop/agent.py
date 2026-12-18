@@ -360,6 +360,21 @@ def notify(kind: str, **data) -> None:
             pass
 
 
+## The window's stop button: a callable that says True once you've asked her to stop this reply. Checked before
+## each step and between streamed pieces, so a tool already running finishes first. None in the console.
+stop_requested = None
+
+
+class Stopped(Exception):
+    ## You stopped the reply. The window undoes the half-finished turn, as it does after an error.
+    pass
+
+
+def check_stop() -> None:
+    if stop_requested is not None and stop_requested():
+        raise Stopped()
+
+
 def run_agent(user_input: str, history: list[dict], on_text=None, input_mode: str = "text",
               attached: str = "") -> str:
     ## Run one user turn and return the agent's reply. The full trace is logged.
@@ -770,6 +785,9 @@ def call_model(messages: list[dict], tools: list[dict], on_text=None) -> ModelRe
     try:
         stream = client.chat.completions.create(**kwargs, stream=True, stream_options={"include_usage": True})
         for chunk in stream:
+            if stop_requested is not None and stop_requested():
+                stream.close()   ## Ends the request, so the server stops writing too
+                raise Stopped()
             extra = chunk.model_extra or {}
             if extra.get("timings"):
                 reply.timings = extra["timings"]
@@ -900,6 +918,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
     tests_ok = False
     acked = False       ## Said "one sec" this turn (slow tools only)
     for step in range(MAX_STEPS):
+        check_stop()
         record["steps"] = step + 1
         tools = tools_for(history)
         remember_pending = guard and not saved
@@ -931,6 +950,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
             retry_note = owed  ## Still owed: send it with the retry (the style note is rebuilt anyway)
             history.append({"role": "user", "content": "Your last tool call was invalid JSON. Retry using only literal strings (no + or expressions)."})
             continue
+        check_stop()   ## A held-back (not streamed) call can't be stopped midway: check before using its reply
 
         record["prompt_tokens"] += reply.prompt_tokens
         record["completion_tokens"] += reply.completion_tokens
@@ -1079,6 +1099,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
 
         ## Execute each tool call in the message and add the results to the history.
         for tool_call in reply.tool_calls:
+            check_stop()
             tool_name = tool_call["name"]
             tool_args = tool_call["arguments"]
             t0 = time.perf_counter()

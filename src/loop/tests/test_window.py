@@ -104,6 +104,26 @@ class CoreTest(unittest.TestCase):
         end = [e for e in self.events if e["type"] == "reply_end"][0]
         self.assertIn("server down", end["error"])
 
+    def test_a_stopped_turn_is_undone_and_marked_stopped(self):
+        import agent
+        core = self.make()
+        def stopped(text, history, on_text=None, input_mode="text"):
+            history.append({"role": "user", "content": text})
+            on_text("Let me")
+            core.stop_reply.set()   ## You pressed stop
+            agent.check_stop()
+        core.run_turn = stopped
+        with mock.patch.object(agent, "stop_requested", core.stop_reply.is_set):
+            core.history = [{"role": "system", "content": "s"}]
+            core.handle("text", "hello")
+            self.assertEqual(core.history, [{"role": "system", "content": "s"}])
+            end = [e for e in self.events if e["type"] == "reply_end"][-1]
+            self.assertEqual((end.get("stopped"), end.get("error")), (True, None))
+            ## The next turn starts fresh: an old stop doesn't end it
+            core.run_turn = fake_turn()
+            core.handle("text", "again")
+            self.assertEqual([e for e in self.events if e["type"] == "reply_end"][-1]["text"], "Hi, Palmtree.")
+
     def test_clear_quit_and_empty(self):
         core = self.make()
         core.history = [{"role": "system", "content": "s"}]
@@ -158,6 +178,13 @@ class ApprovalTest(unittest.TestCase):
         self.core.answer(approval_id, False)
         t.join(2)
         self.assertFalse(self.result["yes"])
+
+    def test_the_stop_button_says_no_to_a_waiting_change(self):
+        events = []
+        core = window.Core(events.append, run_turn=fake_turn())
+        threading.Timer(0.3, core.stop_reply.set).start()
+        self.assertFalse(core.approve("edit x.py", "Replace:\na\n\nWith:\nb"))
+        self.assertIn({"type": "approval_done", "id": events[0]["id"], "yes": False}, events)
 
     def test_closing_the_window_says_no(self):
         t, _ = self.ask()
@@ -245,6 +272,28 @@ class JobsTest(JobBase):
         with tempfile.TemporaryDirectory() as d:
             core = window.Core(lambda e: None, run_turn=fake_turn(), data_dir=Path(d) / "missing")
             self.assertIn("error", core.jobs())
+
+    def test_stop_read_aloud_and_back_to_a_panel(self):
+        from types import SimpleNamespace
+        app = window.App(SimpleNamespace(speak=False, voice=False, tts=None, mic=None, speaker=None))
+        api = window.Api(app)
+        self.assertFalse(api.read_aloud("Hi."))   ## No voice: nothing to read with
+        voice = mock.Mock()
+        app.core.voice = voice
+        self.assertFalse(api.read_aloud("  "))
+        self.assertTrue(api.read_aloud("Two **emails**."))
+        voice.read_aloud.assert_called_once_with("Two **emails**.")
+        self.assertTrue(api.stop_reply())
+        self.assertTrue(app.core.stop_reply.is_set())
+        voice.stop_speaking.assert_called()
+        calls = []
+        app.to_window = lambda: calls.append("window")
+        app._js = lambda w, call: calls.append(call)
+        app.main = object()
+        api.to_window("jobs")
+        api.to_window("<script>")   ## Only a known panel reaches the page
+        api.to_window()
+        self.assertEqual(calls, ["window", 'coco.show("jobs")', "window", "window"])
 
     def test_quit_wakes_voice_input_waiter(self):
         from types import SimpleNamespace

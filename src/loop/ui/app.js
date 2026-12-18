@@ -5,7 +5,6 @@
 const $ = id => document.getElementById(id);
 const api = () => window.pywebview.api;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const now = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 // A little markdown: code blocks, inline code, bold, bullet lists. Escaped first, so it can only add these tags.
 function md(text) {
@@ -19,50 +18,80 @@ function md(text) {
   }).join("");
 }
 
-// ---------- tabs: a list, so a new panel is one entry ----------
-const PANELS = [
-  { id: "chat", label: "Chat" },
-  { id: "jobs", label: "Jobs", load: loadJobs },
-  { id: "activity", label: "Activity" },
-  { id: "memory", label: "Memory", load: loadMemory },
-];
+// Icons: small stroke drawings (app.css gives every svg its stroke)
+const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  tick: svg('<path d="M20 6 9 17l-5-5"/>'),
+  cross: svg('<path d="M18 6 6 18M6 6l12 12"/>'),
+  spin: svg('<circle cx="12" cy="12" r="9"/><path d="M21 12a9 9 0 0 0-9-9"/>'),
+  chev: svg('<path d="m9 6 6 6-6 6"/>'),
+  copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>'),
+  retry: svg('<path d="M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.3L3 16M3 21v-5h5"/>'),
+  speak: svg('<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>'),
+  mail: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>'),
+  screen: svg('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'),
+};
+// Her mark: a cup, with steam that rises while she works (.turn.busy)
+const CUP = `<svg viewBox="0 0 16 16" aria-hidden="true"><g class="steam"><path d="M6 5c-.8-1 .8-1.6 0-2.6"/><path d="M8.6 5c-.8-1 .8-1.6 0-2.6"/></g>
+  <path d="M3 7h8v3a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z" fill="#FFF8EE"/><path d="M11 8h1a1.5 1.5 0 0 1 0 3h-1" stroke="#FFF8EE" stroke-width="1.3" fill="none"/></svg>`;
+
+// ---------- day and night: dark from 19:00 to 07:00 ----------
+function setTime() {
+  const h = new Date().getHours();
+  document.documentElement.dataset.time = h >= 19 || h < 7 ? "night" : "day";
+}
+setTime();
+setInterval(setTime, 5 * 60 * 1000);
+
+// ---------- panels: the rail's buttons ----------
+const LOADERS = { jobs: () => loadJobs(), memory: () => loadMemory() };
+let panel = "chat";
 function show(id) {
-  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.id === id));
-  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === id));
-  const panel = PANELS.find(p => p.id === id);
-  if (panel && panel.load) panel.load();
+  if (!$(id)) return;
+  panel = id;
+  document.querySelectorAll(".rail [data-panel]").forEach(b => b.classList.toggle("on", b.dataset.panel === id));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("on", p.id === id));
+  document.querySelector(".app").classList.toggle("wide", id !== "chat");   // She stands beside the chat only
+  if (id === "chat") hidePop();
+  placeAvatar();
+  if (LOADERS[id]) LOADERS[id]();
   if (id === "chat") $("input").focus();
 }
-for (const p of PANELS) {
-  const b = document.createElement("button");
-  b.className = "tab"; b.dataset.id = p.id; b.textContent = p.label;
-  b.onclick = () => show(p.id);
-  $("tabs").append(b);
-}
-show("chat");
+document.querySelectorAll(".rail [data-panel]").forEach(b => b.onclick = () => show(b.dataset.panel));
 
-// ---------- status ----------
-const STATES = {
-  starting: d => `Starting: ${d || "one moment"}…`,
-  idle: () => voice.can_listen ? "Ready. Type, or say \"hey Coco\"" : "Ready",
-  listening: d => d === "wake" ? "Say \"hey Coco\" to talk" : "Listening",
-  thinking: () => "Thinking…",
-  tool: d => `Using ${d}`,
-  speaking: () => "Talking",
-  waiting: d => `Waiting for you: ${d}`,
+// ---------- her state: the line under her name and the pill in her window ----------
+let voice = { voice: false }, lastState = ["idle", ""];
+const STATUS = {
+  starting: d => [`Starting${d ? `: ${d}` : ""}`, "busy"],
+  idle: () => ["Ready", ""],
+  listening: d => [d === "wake" ? 'Listening for "hey Coco"' : "Listening", "listening"],
+  thinking: () => ["Thinking", "busy"],
+  tool: () => ["Working", "busy"],
+  speaking: () => ["Talking", "busy"],
+  waiting: () => ["Needs you", "busy"],
 };
-let voice = { voice: false };
-function setState(state, detail) {
-  const text = (STATES[state] || (() => state))(detail);
+let flash = null;   // A voice message shown for a moment in place of the status
+function drawStatus() {
+  const [state, detail] = lastState;
+  const [text, cls] = flash ? [flash, "problem"] : (STATUS[state] || (() => [state, ""]))(detail);
   $("statusText").textContent = text;
-  $("status").querySelector(".pulse").classList.toggle("still", state === "idle");
-  $("stopBtn").classList.toggle("shown", state === "speaking");
+  $("status").className = `status ${cls}`;
+  $("status").disabled = !voice.can_listen;
+  $("status").title = !voice.can_listen ? "" : voice.listening ? 'Listening to everything. Click: only "hey Coco"' : 'Click: listen without "hey Coco"';
+}
+function setState(state, detail) {
   lastState = [state, detail];
+  drawStatus();
+  const pill = state === "thinking" || state === "tool" ? "Working on it" : state === "waiting" ? "Waiting for you" : "";
+  $("pill").hidden = !pill;
+  $("pillText").textContent = pill;
+  drawSend();
   if (avatar) avatar.setState(state, detail);
 }
 
 // ---------- her avatar (avatar.js): the 3D model when there is one, else the placeholder picture ----------
-let avatar = null, lastState = ["idle", ""];
+// One canvas: in her arch beside the chat, or in the pop-in's little window elsewhere. Paused when not seen.
+let avatar = null, appPaused = false;
 async function showAvatar(url) {
   $("addModel").hidden = !!url;
   if (!url) return;
@@ -72,45 +101,226 @@ async function showAvatar(url) {
     avatar.setState(...lastState);
     $("avatar3d").hidden = false;
     $("placeholder").hidden = true;
+    placeAvatar();
   } catch (e) {
     console.error(e);
     $("addModel").hidden = false;
     addActivity({ time: new Date().toLocaleTimeString(), what: "Her 3D model didn't load", detail: String(e.message || e) });
   }
 }
+function placeAvatar() {
+  const inPop = panel !== "chat" && !$("pop").hidden;
+  const home = inPop ? $("popFace") : $("arch");
+  for (const el of [$("placeholder"), $("avatar3d")])
+    if (el.parentElement !== home) home.prepend(el);
+  if (avatar) avatar.pause(appPaused || !(panel === "chat" || inPop));
+}
 $("addModel").onclick = async () => { const url = await api().pick_avatar(); if (url) showAvatar(url); };
 
 // ---------- chat ----------
-const messages = $("messages");
-let current = null;   // { el, bubble, text, tools }
-function scrollDown() { messages.scrollTop = messages.scrollHeight; }
-function addMsg(who, html, cls = "") {
+const messages = $("messages"), thread = $("thread");
+let current = null;     // The reply being written: { el, body, live, todo, text, raw, steps }
+let lastAsked = "";     // Your last message, for "try again"
+const atBottom = () => messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+function scrollDown(force) { if (force || atBottom()) messages.scrollTop = messages.scrollHeight; }
+
+function addYou(text, files) {
   const m = document.createElement("div");
-  m.className = `msg ${who}`;
-  m.innerHTML = `<div class="who">${who === "you" ? "You" : "Coco"} · ${now()}</div><div class="bubble ${cls}">${html}</div>`;
-  messages.append(m);
-  scrollDown();
-  return m;
-}
-function startReply() {
-  const el = addMsg("coco", "", "empty");
-  current = { el, bubble: el.querySelector(".bubble"), text: "", tools: null };
-}
-function toolChip(name, ok) {
-  if (!current) startReply();
-  if (!current.tools) {
-    current.tools = document.createElement("div");
-    current.tools.className = "tools";
-    current.el.append(current.tools);
+  m.className = "you";
+  if (files && files.length) {
+    const list = document.createElement("div");
+    list.className = "files";
+    list.append(...files.map(a => chip(a, false)));
+    m.append(list);
   }
-  const chip = document.createElement("span");
-  chip.className = "tool" + (ok ? " ok" : "");
-  chip.textContent = name.replace(/_/g, " ");
-  current.tools.append(chip);
-  scrollDown();
-  return chip;
+  lastAsked = text || "";   // Files alone: nothing to try again with (the files were used up)
+  if (text) {
+    const t = document.createElement("div");
+    t.className = "text"; t.textContent = text;
+    m.append(t);
+  }
+  thread.append(m);
+  scrollDown(true);
 }
-const pendingChips = {};
+function addTurn(cls = "") {
+  const el = document.createElement("div");
+  el.className = `turn ${cls}`;
+  el.innerHTML = `<div class="mark">${CUP}</div><div class="body"></div>`;
+  thread.append(el);
+  scrollDown(true);
+  return el;
+}
+
+// Her tools, said the way a person would: [while working, when done]. Others: their name in words.
+const TOOLS = {
+  search_emails: ["Searching your email", "Searched your email"],
+  read_email: ["Reading an email", "Read an email"],
+  job_applications: ["Checking your applications", "Checked your applications"],
+  look_at_screen: ["Looking at your screen", "Looked at your screen"],
+  read_screen_text: ["Reading your screen", "Read your screen"],
+  look_at_image: ["Looking at the picture", "Looked at the picture"],
+  list_windows: ["Checking your windows", "Checked your windows"],
+  search_stackoverflow: ["Searching Stack Overflow", "Searched Stack Overflow"],
+  read_stackoverflow_answers: ["Reading the answers", "Read the answers"],
+  search_code: ["Searching the code", "Searched the code"],
+  read_code: ["Reading the code", "Read the code"],
+  list_files: ["Looking through the files", "Looked through the files"],
+  edit_code: ["Editing the code", "Edited the code"],
+  write_code: ["Writing the code", "Wrote the code"],
+  run_command: ["Running a command", "Ran a command"],
+  check_command: ["Checking a command", "Checked a command"],
+  start_task: ["Starting a coding task", "Started a coding task"],
+  task_changes: ["Checking the changes", "Checked the changes"],
+  undo_task: ["Undoing the changes", "Undid the changes"],
+  ask_code: ["Working on the code", "Worked on the code"],
+  remember: ["Saving that", "Saved that"],
+  list_memories: ["Checking her memory", "Checked her memory"],
+  load_tools: ["Getting her tools out", "Got her tools out"],
+};
+function toolWords(name, done) {
+  const known = TOOLS[name];
+  if (known) return known[done ? 1 : 0];
+  const words = String(name || "a tool").replace(/_/g, " ");
+  return (done ? "Used " : "Using ") + words;
+}
+function summary(steps) {
+  const said = [...new Set(steps.map(s => s.done))];
+  const low = s => s.charAt(0).toLowerCase() + s.slice(1);
+  if (said.length <= 2) return said.map((s, i) => i ? low(s) : s).join(" and ");
+  return `${said[0]}, ${low(said[1])} and ${said.length - 2} more`;
+}
+
+function startReply() {
+  const el = addTurn("busy");
+  const body = el.querySelector(".body");
+  body.innerHTML = `<ul class="todo" hidden></ul><div class="live"><span class="shim">Thinking</span></div><div class="text"></div>`;
+  current = { el, body, live: body.querySelector(".live"), todo: body.querySelector(".todo"), text: body.querySelector(".text"),
+              raw: "", steps: [], asked: lastAsked };
+  drawSend();
+}
+function liveLine(words) {
+  if (!current) return;
+  current.live.hidden = false;
+  current.live.querySelector(".shim").textContent = words;
+}
+const pendingSteps = {};
+function toolStarted(name) {
+  if (!current) startReply();
+  const li = document.createElement("li");
+  li.className = "doing";
+  li.hidden = true;   // The live line says it while it runs; it joins the list once done
+  li.innerHTML = `${ICON.spin}<span></span>`;
+  li.lastChild.textContent = toolWords(name, false);
+  current.todo.append(li);
+  const step = { name, li, doing: toolWords(name, false), done: toolWords(name, true), over: false };
+  current.steps.push(step);
+  (pendingSteps[name] = pendingSteps[name] || []).push(step);
+  liveLine(toolWords(name, false));
+  scrollDown();
+}
+function toolFinished(name, ok) {
+  const step = (pendingSteps[name] || []).shift();
+  if (!step) return;
+  settle(step, ok ? "done" : "failed");
+  if (current) liveLine("Thinking");
+}
+function settle(step, how) {   // done, failed, or stopped (still running when the reply ended)
+  step.over = true;
+  step.li.hidden = false;
+  step.li.className = how === "done" ? "done" : "failed";
+  step.li.firstElementChild.outerHTML = how === "done" ? ICON.tick : ICON.cross;
+  if (how !== "done") step.done = `${step.doing} (${how})`;
+  step.li.lastChild.textContent = step.done;
+  if (current && step.li.parentElement === current.todo) current.todo.hidden = false;
+}
+function endReply(ev) {
+  if (!current) startReply();
+  const c = current;
+  current = null;
+  c.el.classList.remove("busy");
+  c.live.remove();
+  for (const k in pendingSteps) delete pendingSteps[k];
+  for (const step of c.steps) if (!step.over) settle(step, ev.stopped ? "stopped" : "failed");
+  if (ev.error) {
+    c.text.classList.add("error");
+    c.text.textContent = `Something went wrong: ${ev.error}`;
+  } else if (!ev.streamed && ev.text) {
+    c.raw = ev.text;
+    c.text.innerHTML = md(ev.text);
+  }
+  // Steps she took fold into one line you can open
+  if (c.steps.length) {
+    c.todo.hidden = true;
+    const b = document.createElement("button");
+    b.className = "steps";
+    b.setAttribute("aria-expanded", "false");
+    b.innerHTML = `${ICON.tick}<span></span><span class="chev">${ICON.chev}</span>`;
+    b.children[1].textContent = summary(c.steps);
+    b.onclick = () => { const open = c.todo.hidden; c.todo.hidden = !open; b.setAttribute("aria-expanded", String(open)); };
+    c.body.prepend(b);
+  } else {
+    c.todo.remove();
+  }
+  if (ev.stopped) {
+    const s = document.createElement("div");
+    s.className = "stopped"; s.textContent = "Stopped";
+    c.text.after(s);
+  }
+  if (!ev.error && (c.raw || ev.stopped)) c.body.append(replyActions(c));
+  drawSend();
+  scrollDown();
+}
+function replyActions(c) {
+  const row = document.createElement("div");
+  row.className = "acts";
+  const button = (icon, label, fn) => {
+    const b = document.createElement("button");
+    b.className = "ib"; b.innerHTML = icon; b.title = label; b.setAttribute("aria-label", label);
+    b.onclick = () => fn(b);
+    row.append(b);
+    return b;
+  };
+  button(ICON.copy, "Copy", async b => {
+    try { await navigator.clipboard.writeText(c.raw); b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 1200); } catch { }
+  });
+  if (c.asked) button(ICON.retry, "Try again", () => { addYou(c.asked); api().send(c.asked, []); });
+  if (voice.voice && c.raw) button(ICON.speak, "Read it aloud", () => api().read_aloud(c.raw));
+  return row;
+}
+
+// Her job alerts: a card in the chat, and her pop-in when you're on another panel
+function notice(text) {
+  const el = addTurn("notice");
+  const card = document.createElement("div");
+  card.className = "card";
+  card.innerHTML = `<div class="text">${md(text)}</div><button class="btn primary small">View</button>`;
+  card.querySelector("button").onclick = () => show("jobs");
+  el.querySelector(".body").append(card);
+  scrollDown();
+  if (panel !== "chat") showPop(text);
+  refreshJobs();
+}
+let popTimer = null;
+function showPop(text) {
+  $("popText").innerHTML = md(text);
+  const onJobs = panel === "jobs";
+  $("popYes").hidden = onJobs;
+  $("popNo").textContent = onJobs ? "OK" : "Later";
+  $("pop").hidden = false;
+  placeAvatar();
+  armPop();
+}
+function armPop() { clearTimeout(popTimer); popTimer = setTimeout(hidePop, 12000); }
+function hidePop() {
+  clearTimeout(popTimer);
+  if ($("pop").hidden) return;
+  $("pop").hidden = true;
+  placeAvatar();
+}
+$("popYes").onclick = () => { hidePop(); show("jobs"); };
+$("popNo").onclick = hidePop;
+$("pop").onmouseenter = () => clearTimeout(popTimer);
+$("pop").onmouseleave = armPop;
 
 // ---------- approvals: a click or a typed y/n. Her voice never answers these ----------
 const approvals = {};
@@ -126,26 +336,25 @@ function diffHtml(kind, details) {
 function showApproval(ev) {
   const card = document.createElement("div");
   card.className = "approve";
-  const title = ev.kind.startsWith("run") ? "Command to approve" : "Change to approve";
-  card.innerHTML = `<header><b>${title}</b><span>${esc(ev.kind)}</span></header>
+  card.innerHTML = `<header><b>${ev.kind.startsWith("run") ? "Run this?" : "Make this change?"}</b><span>${esc(ev.kind)}</span></header>
     <div class="diff">${diffHtml(ev.kind, ev.details)}</div>
-    <footer><button class="btn primary">Approve</button><button class="btn danger">Reject</button>
-    <small>Click, or type y / n. Your voice never approves.</small></footer>`;
+    <footer title="Click, or type y / n. Your voice never approves."><button class="btn primary small">Approve</button><button class="btn small">Reject</button></footer>`;
   const [yes, no] = card.querySelectorAll("footer .btn");
   const choose = v => { if (card.dataset.answered) return; card.dataset.answered = "1"; yes.disabled = no.disabled = true; api().answer(ev.id, v); };
   yes.onclick = () => choose(true);
   no.onclick = () => choose(false);
-  messages.append(card);
+  const el = addTurn("approval");
+  el.querySelector(".body").append(card);
   approvals[ev.id] = card;
-  scrollDown();
+  scrollDown(true);
 }
 function approvalDone(ev) {
   const card = approvals[ev.id];
   if (!card) return;
   delete approvals[ev.id];
   card.classList.add("done");
-  card.querySelector("footer small").outerHTML =
-    `<span class="verdict ${ev.yes ? "yes" : "no"}">${ev.yes ? "Approved" : "Rejected"}</span>`;
+  card.querySelector("footer").insertAdjacentHTML("beforeend",
+    `<span class="verdict ${ev.yes ? "yes" : "no"}">${ev.yes ? "Approved" : "Rejected"}</span>`);
 }
 
 // ---------- events from Python ----------
@@ -156,65 +365,64 @@ window.coco = {
     }
   },
   mouth(v) { if (avatar) avatar.mouth(v); },     // Her voice's loudness, ~30 times a second while she talks
-  pause(p) { if (avatar) avatar.pause(p); },     // Minimized: the mascot draws her instead
+  pause(p) { appPaused = !!p; placeAvatar(); },   // Minimized: the mascot draws her instead
   frames() { return avatar ? avatar.frames : 0; },
+  show,                                           // Back from the mascot to a panel (Api.to_window)
 };
 function handle(ev) {
   switch (ev.type) {
     case "state": setState(ev.state, ev.detail); break;
-    case "user": addMsg("you", esc(ev.text)); break;
+    case "user": addYou(ev.text); break;
     case "reply_start": startReply(); break;
     case "text":
       if (!current) startReply();
-      current.text += ev.text;
-      current.bubble.classList.remove("empty");
-      current.bubble.innerHTML = md(current.text);
+      current.raw += ev.text;
+      current.text.innerHTML = md(current.raw);
+      current.live.hidden = true;   // Her words are the sign she's working now
       scrollDown();
       break;
-    case "reply_end":
-      if (!current) startReply();
-      if (ev.error) {
-        current.bubble.classList.remove("empty");
-        current.bubble.classList.add("error");
-        current.bubble.textContent = `Something went wrong: ${ev.error}`;
-      } else if (!ev.streamed && ev.text) {
-        current.bubble.classList.remove("empty");
-        current.bubble.innerHTML = md(ev.text);
-      }
-      current = null;
-      scrollDown();
-      break;
-    case "tool": pendingChips[ev.name] = toolChip(ev.name, false); break;
-    case "tool_done": {
-      const chip = pendingChips[ev.name];
-      if (chip) { chip.classList.toggle("ok", ev.ok); if (!ev.ok) chip.textContent += " ✕"; delete pendingChips[ev.name]; }
-      break;
-    }
+    case "reply_end": endReply(ev); break;
+    case "tool": toolStarted(ev.name); break;
+    case "tool_done": toolFinished(ev.name, ev.ok); break;
     case "approval": showApproval(ev); break;
     case "approval_done": approvalDone(ev); break;
     case "activity": addActivity(ev); break;
-    case "notice": addMsg("coco", md(ev.text)); scrollDown(); if ($("jobsBody").offsetParent) loadJobs(); break;   // Her job alerts (window.needs_you)
-    case "jobs-updated": if ($("jobsBody").offsetParent) loadJobs(); break;   // An email check finished (job_tracker.py)
+    case "notice": notice(ev.text); break;   // Her job alerts (window.needs_you and friends)
+    case "jobs-updated": refreshJobs(); break;   // An email check or a job search finished
     case "problem": banner(ev.text); break;
     case "voice": showVoice(ev); break;
-    case "voice_status": $("voiceLine").textContent = ev.text; addActivity({ time: new Date().toLocaleTimeString(), what: "Voice", detail: ev.text }); break;
-    case "cleared": messages.replaceChildren(); current = null; break;
+    case "voice_status":
+      flash = ev.text; drawStatus();
+      clearTimeout(handle.flashTimer);
+      handle.flashTimer = setTimeout(() => { flash = null; drawStatus(); }, 5000);
+      addActivity({ time: new Date().toLocaleTimeString(), what: "Voice", detail: ev.text });
+      break;
+    case "cleared": thread.replaceChildren(); current = null; drawSend(); break;
   }
 }
+const shownBanners = new Set();
 function banner(text) {
+  if (!text || shownBanners.has(text)) return;
+  shownBanners.add(text);
   const b = document.createElement("div");
   b.className = "banner"; b.textContent = text;
   $("banners").append(b);
 }
 
-// ---------- input bar ----------
-const input = $("input"), sendBtn = $("send"), attBox = $("attachments"), menu = $("addMenu"), chat = $("chat");
+// ---------- the message box ----------
+const input = $("input"), sendBtn = $("send"), stopBtn = $("stopBtn"), attBox = $("attachments"), menu = $("addMenu"), chat = $("chat");
 const MAX_MB = 20;   // Bigger files are refused (Python checks too), with the reason on the chip
 let bar = [];        // Chips waiting to go: { id, name, kind, size, error, thumb } from Python, or { loading }
 const ext = name => (name.split(".").pop() || "").slice(0, 4).toUpperCase();
 const size = b => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
 const sendable = () => bar.filter(a => a.id && !a.error);
 
+// While she's writing or talking, send becomes stop
+function drawSend() {
+  const busy = !!current || ["thinking", "tool", "speaking"].includes(lastState[0]);
+  sendBtn.hidden = busy;
+  stopBtn.hidden = !busy;
+}
 function refresh() {
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 200) + "px";
@@ -223,8 +431,8 @@ function refresh() {
 function chip(a, removable) {
   const d = document.createElement("div");
   d.className = "att" + (a.error ? " big" : "") + (a.loading ? " loading" : "");
-  const ic = a.kind === "screen" ? "&#128421;" : a.thumb && a.thumb.startsWith("data:image/") ? `<img src="${esc(a.thumb)}" alt="">` : esc(ext(a.name));
-  const note = a.loading ? "adding…" : a.error ? a.error : a.kind === "screen" ? "she looks when she answers" : size(a.size);
+  const ic = a.kind === "screen" ? ICON.screen : a.thumb && a.thumb.startsWith("data:image/") ? `<img src="${esc(a.thumb)}" alt="">` : esc(ext(a.name));
+  const note = a.loading ? "adding…" : a.error ? a.error : a.kind === "screen" ? "when she answers" : size(a.size);
   d.innerHTML = `<span class="ic">${ic}</span><span><div class="nm"></div><div class="sz"></div></span>`;
   d.querySelector(".nm").textContent = a.name;
   d.querySelector(".sz").textContent = note;
@@ -271,7 +479,7 @@ async function pick(kind) {
   }
   add(await api().pick_files(kind));
 }
-menu.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(b.dataset.pick));
+document.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(b.dataset.pick));
 
 async function send() {
   const text = input.value.trim(), files = sendable();
@@ -284,17 +492,7 @@ async function send() {
     approvals[id].dataset.answered = "1";
     await api().answer(id, /^y/i.test(text));
   } else {
-    if (files.length || !/^clear[\s.!?]*$/i.test(text)) {
-      const m = addMsg("you", esc(text));
-      if (!text) m.querySelector(".bubble").remove();
-      if (files.length) {
-        const list = document.createElement("div");
-        list.className = "files";
-        list.append(...files.map(a => chip(a, false)));
-        m.querySelector(".who").after(list);
-      }
-      scrollDown();
-    }
+    if (files.length || !/^clear[\s.!?]*$/i.test(text)) addYou(text, files);
     await api().send(text, files.map(a => a.id));
     bar = []; draw();
   }
@@ -307,12 +505,13 @@ input.addEventListener("paste", e => {
   if (pasted.length) { e.preventDefault(); addFiles(pasted); }
 });
 sendBtn.onclick = send;
+stopBtn.onclick = () => api().stop_reply();
 $("plus").onclick = e => { e.stopPropagation(); menu.classList.toggle("open"); };
 document.addEventListener("click", e => { if (!menu.contains(e.target)) menu.classList.remove("open"); });
 // Drag files anywhere over the window. preventDefault on drop: otherwise the page would open the file itself.
 let depth = 0;
 const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
-document.addEventListener("dragenter", e => { if (!hasFiles(e)) return; e.preventDefault(); depth++; show("chat"); chat.classList.add("dragging"); });
+document.addEventListener("dragenter", e => { if (!hasFiles(e)) return; e.preventDefault(); depth++; if (panel !== "chat") show("chat"); chat.classList.add("dragging"); });
 document.addEventListener("dragleave", e => { if (hasFiles(e) && --depth <= 0) { depth = 0; chat.classList.remove("dragging"); } });
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", e => {
@@ -321,115 +520,129 @@ document.addEventListener("drop", e => {
   if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
 });
 
-// ---------- voice controls ----------
+// ---------- voice: the mic in the message box, mute under her, the status line switches listening ----------
 function showVoice(v) {
   voice = v;
-  $("voiceControls").style.display = v.voice ? "" : "none";
-  $("talkBtn").style.display = v.can_listen ? "" : "none";
-  $("listenBtn").style.display = v.can_listen ? "" : "none";
-  $("listenBtn").classList.toggle("on", v.listening);
-  $("muteBtn").classList.toggle("on", !v.muted);
-  $("muteBtn").innerHTML = v.muted ? "&#128263; Muted" : "&#128264; Voice";
-  if (v.problem) $("voiceLine").textContent = v.problem;
+  $("muteBtn").hidden = !v.voice;
+  $("talkBtn").hidden = !v.can_listen;
+  $("muteBtn").classList.toggle("muted", !!v.muted);
+  $("muteBtn").title = v.muted ? "Unmute her voice" : "Mute her voice";
+  $("muteBtn").setAttribute("aria-label", $("muteBtn").title);
+  if (v.problem) banner(v.problem);
+  drawStatus();
 }
-$("listenBtn").onclick = async () => showVoice(await api().set_listening(!voice.listening));
+$("status").onclick = async () => { if (voice.can_listen) showVoice(await api().set_listening(!voice.listening)); };
 $("muteBtn").onclick = async () => showVoice(await api().set_muted(!voice.muted));
-$("stopBtn").onclick = () => api().stop_talking();
 $("talkBtn").onclick = () => api().talk_now();
+$("shrinkBtn").onclick = () => api().to_mascot();
 
 // ---------- activity ----------
 function addActivity(ev) {
   const row = document.createElement("div");
   row.className = "ev";
-  row.innerHTML = `<time>${esc(ev.time)}</time><span class="rail"></span><div class="what">${esc(ev.what)}${ev.detail ? `<small>${esc(ev.detail)}</small>` : ""}</div>`;
+  row.innerHTML = `<time>${esc(String(ev.time).slice(0, 5))}</time><span class="line"></span><div class="what">${esc(ev.what)}${ev.detail ? `<small>${esc(ev.detail)}</small>` : ""}</div>`;
   $("timeline").prepend(row);
   while ($("timeline").children.length > 300) $("timeline").lastChild.remove();
 }
 
-// ---------- jobs ----------
-function jobRow(j, actions, note) {
-  const fit = Number(j.fit || 0);
-  return `<div class="row"><div class="fit ${fit >= 9 ? "hi" : ""}">${esc(j.fit)}</div>
-    <div><div class="t">${esc(j.title)}${j.favored ? ' <span class="tag local">your area</span>' : ""}</div><div class="s">${esc(j.company)} · ${esc(j.ats)} · ${esc(j.resume)} resume${j.locations ? " · " + esc(j.locations) : ""}</div>${note ? `<div class="s">${esc(note)}</div>` : ""}</div>
-    <div class="acts">${actions}</div></div>`;
+// ---------- jobs: Applied, To apply, Needs you ----------
+const STAGE_WORD = { applied: "Waiting", assessment: "Assessment", interview: "Interview", offer: "Offer", rejected: "Rejected", withdrawn: "Withdrawn" };
+const STAGE_ORDER = ["interview", "offer", "assessment", "applied", "rejected", "withdrawn"];
+let jobs = null, jobTab = "applied", stageFilter = "all", showSetup = false;
+const stageWord = s => STAGE_WORD[s] || s;
+function shortDate(iso) {
+  if (!iso) return "";
+  const d = new Date(String(iso).slice(0, 10) + "T00:00");
+  if (isNaN(d)) return "";
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((today - d) / 86400000);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+const matches = (q, ...fields) => !q || fields.some(f => String(f || "").toLowerCase().includes(q));
+
+async function refreshJobs() {   // After news: redraw if it's open, else just the rail's dot
+  if (panel === "jobs") return loadJobs();
+  try { jobsDot(await api().jobs()); } catch { }
+}
+function jobsDot(d) { $("jobsDot").hidden = !(d && !d.error && d.needs && d.needs.length); }
 async function loadJobs() {
-  const d = await api().jobs();
-  const body = $("jobsBody");
-  if (d.error) { body.innerHTML = `<div class="empty">No job data yet (${esc(d.error)}). Run job_finder.py and job_fit.py first.</div>`; return; }
-  const s = d.status;
+  jobs = await api().jobs();
+  jobsDot(jobs);
+  drawJobs();
+}
+function drawJobs() {
+  const body = $("jobsBody"), d = jobs;
+  if (!d) return;
+  if (d.error) {
+    body.innerHTML = `<div class="empty">No job data yet.<div class="sub">${esc(d.error)}</div></div>`;
+    return;
+  }
+  const q = $("jobSearch").value.trim().toLowerCase();
+  const toApply = [...d.fill, ...d.yourself.map(j => ({ ...j, yourself: true }))];
+  const counts = { applied: (d.applied || []).length, toapply: toApply.length, needs: d.needs.length };
   const setup = d.connected ? "" : `
-    <div class="setup"><b>Connect the Chrome extension (once)</b>
-      <ol><li>In Chrome, open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.</li>
-      <li><b>Load unpacked</b> and pick <code>${esc(d.extension)}</code>.</li>
-      <li>Open the extension's <b>Options</b>, paste this key, and press Save: <code class="key">${esc(d.key)}</code>
-        <button class="btn" id="copyKey">Copy key</button></li></ol>
-      Until then, nothing she fills or you send gets tracked automatically (use <b>I applied</b> below).</div>`;
-  const applied = j => `<button class="btn" data-applied="${esc(j.id)}">I applied</button>`;
+    <div class="setup"><span class="grow">Chrome extension not connected</span><button class="btn small" id="setupBtn">${showSetup ? "Hide" : "Set up"}</button></div>
+    ${showSetup ? `<ol class="setup-steps">
+      <li>In Chrome, open <code>chrome://extensions</code> and turn on Developer mode.</li>
+      <li>Load unpacked: <code>${esc(d.extension)}</code></li>
+      <li>In its Options, paste <code>${esc(d.key)}</code> <button class="btn small" id="copyKey">Copy key</button></li></ol>` : ""}`;
+  const email = d.email || {};
+  const checked = email.last ? `Last checked ${esc(email.last.replace("T", " ").slice(0, 16))}` : "Not checked yet";
+  const tab = (id, label, extra = "") => `<button role="tab" data-tab="${id}" class="${jobTab === id ? "on" : ""}" aria-selected="${jobTab === id}">${label}${extra}</button>`;
   body.innerHTML = `${setup}
-    <div class="stats">
-      <div class="stat"><div class="n">${s.today} / ${s.cap}</div><div class="l">sent today</div></div>
-      <div class="stat"><div class="n" style="font-size:15px">${esc(d.wait || "Go ahead")}</div><div class="l">next one</div></div>
-      <div class="stat"><div class="n">${s.ready}</div><div class="l">ready she can fill</div></div>
+    <div class="bar">
+      <div class="tabs" role="tablist">
+        ${tab("applied", `Applied ${counts.applied}`)}${tab("toapply", `To apply ${counts.toapply}`)}${tab("needs", "Needs you", counts.needs ? ` <span class="badge">${counts.needs}</span>` : "")}
+      </div>
+      <button class="ib" id="checkEmail" ${email.checking ? "disabled" : ""} aria-label="Check email" title="${email.checking ? "Checking your email" : `Check email · ${checked}`}">${ICON.mail}</button>
+      <span class="grow"></span>
+      ${jobTab === "toapply" ? `<span class="note">${esc(d.wait || `${d.status.today} of ${d.status.cap} today`)}</span>
+        <button class="btn primary small" id="startApplying" ${d.wait ? "disabled" : ""}>${d.auto ? "Start applying" : "Open the next job"}</button>` : ""}
     </div>
-    <div class="acts" style="margin-bottom:14px"><button class="btn primary" id="startApplying" ${d.wait ? "disabled" : ""}>${d.auto ? "Start applying" : "Open the next job"}</button>
-      <span class="tag">${d.auto ? "she submits complete forms herself, one tab, within your limits" : "she fills, you submit (auto_submit is off)"}</span></div>
-    ${d.needs.length ? `<h3>Needs you <span class="tag">she couldn't finish these alone</span></h3>
-    ${askBlock(d)}
-    <div class="rows">${d.needs.map(j => jobRow(j, `<button class="btn primary" data-open="${esc(j.id)}">Open</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`, j.note)).join("")}</div>` : ""}
-    <h3>Ready, best fit first</h3>
-    <div class="rows">${d.fill.map(j => jobRow(j, `<button class="btn primary" data-open="${esc(j.id)}">Open in browser</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None right now.</div>'}</div>
-    <h3>Do these yourself <span class="tag">need an account on their site</span></h3>
-    <div class="rows">${d.yourself.slice(0, 30).map(j => jobRow(j, `<button class="btn" data-open="${esc(j.id)}">Open</button>${applied(j)}<button class="btn" data-skip="${esc(j.id)}">Skip</button>`)).join("") || '<div class="empty">None.</div>'}</div>
-`;
-  (body.querySelector(".setup") || body.firstElementChild).insertAdjacentHTML(d.connected ? "beforebegin" : "afterend", appliedBlock(d));
-  body.querySelectorAll("[data-open]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().open_job(b.dataset.open); } finally { b.disabled = false; } });
-  body.querySelectorAll("[data-skip]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().skip_job(b.dataset.skip); } finally { b.disabled = false; } loadJobs(); });
-  body.querySelectorAll("[data-answer]").forEach(b => b.onclick = async () => {
-    const box = b.closest(".ask"), field = box.querySelector("select, input");
-    if (!field.value.trim()) return;
-    b.disabled = true;
-    try { await api().answer_question(box.dataset.label, field.value); } finally { b.disabled = false; }
-    loadJobs();
-  });
-  body.querySelectorAll("[data-clear]").forEach(b => b.onclick = async () => {
-    b.disabled = true;
-    try { await api().clear_question(b.closest(".ask").dataset.label); } finally { b.disabled = false; }
-    loadJobs();
-  });
-  body.querySelectorAll("[data-applied]").forEach(b => b.onclick = async () => { b.disabled = true; try { await api().mark_applied(b.dataset.applied); } finally { b.disabled = false; } loadJobs(); });
-  body.querySelectorAll("[data-stage]").forEach(s => s.onchange = async () => { s.disabled = true; try { await api().set_stage(s.dataset.stage, s.value); } finally { s.disabled = false; } loadJobs(); });
-  const check = $("checkEmail");
-  if (check) check.onclick = async () => { check.disabled = true; check.textContent = "Checking..."; await api().check_email(); };
-  const start = $("startApplying");
-  if (start) start.onclick = async () => { start.disabled = true; await api().start_applying(); setTimeout(loadJobs, 1500); };
-  const copy = $("copyKey");
-  if (copy) copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(d.key); copy.textContent = "Copied"; }
-    catch { copy.textContent = "Select the key and press Ctrl+C"; }
-  };
+    ${jobTab === "applied" ? appliedTab(d, q) : jobTab === "toapply" ? toApplyTab(toApply, q) : needsTab(d, q)}`;
+  wireJobs(d);
 }
 
 // Every application and where it stands: hers and the ones found in your email (job_tracker.py)
-function appliedBlock(d) {
+function appliedTab(d, q) {
   const apps = d.applied || [];
   const count = s => apps.filter(a => a.stage === s).length;
-  const summary = d.stages.filter(count).map(s => `<span class="tag stage ${s}">${s} ${count(s)}</span>`).join(" ");
-  const last = d.email.last ? `email checked ${esc(d.email.last.replace("T", " ").slice(0, 16))}` : "email not checked yet";
-  const row = a => {
-    const latest = a.events.length ? a.events[a.events.length - 1] : null;
-    const opts = d.stages.map(s => `<option ${s === a.stage ? "selected" : ""}>${s}</option>`).join("");
-    return `<div class="row app"><div><div class="t">${esc(a.title || "(role not named)")}</div>
-      <div class="s">${esc(a.company)} · applied ${esc(a.applied.slice(0, 10))}${a.source === "email" ? " · found in your email" : ""}${a.quiet ? " · no reply yet" : ""}</div>
-      ${latest && latest.subject ? `<div class="s" title="${esc(a.events.map(e => `${e.at.slice(0, 10)} ${e.stage}: ${e.subject || "(you)"}`).join("\n"))}">Last: ${esc(latest.subject)}</div>` : ""}</div>
-      <div class="acts"><select class="stage ${esc(a.stage)}" data-stage="${esc(a.key)}">${opts}</select></div></div>`;
-  };
-  return `<h3>Applied (${apps.length}) <span class="tag">${last}</span>
-      <button class="btn" id="checkEmail" ${d.email.checking ? "disabled" : ""}>${d.email.checking ? "Checking..." : "Check email"}</button></h3>
-    ${summary ? `<div class="acts" style="margin-bottom:8px">${summary}</div>` : ""}
-    <div class="rows">${apps.map(row).join("") || '<div class="empty">Nothing yet.</div>'}</div>`;
+  const shown = ["interview", "assessment", "applied", "rejected", "offer", "withdrawn"]
+    .filter(s => count(s) || ["interview", "assessment", "applied", "rejected"].includes(s));
+  const chipFor = (id, label, n) => `<button class="chip ${stageFilter === id ? "on" : ""}" data-filter="${id}"><span class="sd ${id}"></span>${label} ${n}</button>`;
+  const rank = a => STAGE_ORDER.indexOf(a.stage);
+  const rows = apps.filter(a => (stageFilter === "all" || a.stage === stageFilter) && matches(q, a.company, a.title))
+    .sort((a, b) => rank(a) - rank(b) || String(b.updated || b.applied).localeCompare(String(a.updated || a.applied)));
+  const opts = a => d.stages.map(s => `<option value="${esc(s)}" ${s === a.stage ? "selected" : ""}>${esc(stageWord(s))}</option>`).join("");
+  const row = a => `<div class="tr" title="${esc(a.events.map(e => `${e.at.slice(0, 10)} ${stageWord(e.stage)}: ${e.subject || "(you)"}`).join("\n"))}">
+      <span class="co">${esc(a.company)}</span><span class="role">${esc(a.title || "—")}</span>
+      <label class="stage"><span class="sd ${esc(a.stage)}"></span>${esc(stageWord(a.stage))}<select data-stage="${esc(a.key)}" aria-label="Stage">${opts(a)}</select></label>
+      <span class="when">${esc(shortDate(a.updated || a.applied))}</span></div>`;
+  return `<div class="chips">${chipFor("all", "All", apps.length)}${shown.map(s => chipFor(s, stageWord(s), count(s))).join("")}</div>
+    <div class="table applied"><div class="tr head"><span>Company</span><span>Role</span><span>Stage</span><span class="when">Updated</span></div>
+    ${rows.map(row).join("") || '<div class="tr"><span class="empty">Nothing here.</span></div>'}</div>`;
 }
-
+const appliedBtn = j => `<button class="ib" data-applied="${esc(j.id)}" aria-label="I applied" title="I applied">${ICON.tick}</button>`;
+const skipBtn = j => `<button class="ib" data-skip="${esc(j.id)}" aria-label="Skip" title="Skip">${ICON.cross}</button>`;
+function toApplyTab(list, q) {
+  const rows = list.filter(j => matches(q, j.company, j.title, j.locations));
+  const row = j => `<div class="tr link" data-open="${esc(j.id)}" title="Open the posting">
+      <span class="fit ${Number(j.fit) >= 9 ? "hi" : ""}">${esc(j.fit)}</span>
+      <span class="role">${esc(j.title)}${j.yourself ? ' <span class="tag" title="Needs an account on their site">yourself</span>' : ""}</span>
+      <span class="co">${esc(j.company)}</span>
+      <span class="where">${j.favored ? '<span class="local" title="Your area"></span>' : ""}${esc(j.locations)}</span>
+      <span class="row-acts">${appliedBtn(j)}${skipBtn(j)}</span></div>`;
+  return `<div class="table toapply"><div class="tr head"><span>Fit</span><span>Role</span><span>Company</span><span>Where</span><span></span></div>
+    ${rows.map(row).join("") || '<div class="tr"><span class="empty">Nothing here.</span></div>'}</div>`;
+}
+function needsTab(d, q) {
+  const rows = d.needs.filter(j => matches(q, j.company, j.title));
+  const row = j => `<div class="tr"><span class="role">${esc(j.title)}${j.note ? `<div class="sub">${esc(j.note)}</div>` : ""}</span>
+      <span class="co">${esc(j.company)}</span>
+      <span class="row-acts" style="opacity:1"><button class="btn small primary" data-open="${esc(j.id)}">Open</button>${appliedBtn(j)}${skipBtn(j)}</span></div>`;
+  return `${askBlock(d)}
+    ${rows.length ? `<div class="table needs">${rows.map(row).join("")}</div>` : '<div class="empty">Nothing needs you.</div>'}`;
+}
 // Her questions waiting on you, once each even if several jobs ask it: answered here, remembered for every form
 function askBlock(d) {
   const seen = new Map();
@@ -442,22 +655,50 @@ function askBlock(d) {
     }
   if (!seen.size) return "";
   return `<div class="asks">${[...seen.values()].map(q => {
-    const input = q.statement ? `<span class="tag">tick this on the form yourself</span>`
-      : (q.options || []).filter(o => o && !/^select/i.test(o)).length
-        ? `<select>${["", ...q.options.filter(o => o && !/^select/i.test(o))].map(o => `<option>${esc(o)}</option>`).join("")}</select><button class="btn primary" data-answer>Save</button>`
-        : `<input type="text" placeholder="Your answer"><button class="btn primary" data-answer>Save</button>`;
-    return `<div class="ask" data-label="${esc(q.label)}"><div class="t">${esc(q.label)}</div>
-      <div class="s">${esc([...new Set(q.jobs)].join(", "))}</div><div class="acts">${input}<button class="btn" data-clear title="Remove this question. Jobs waiting only on it go back in her queue.">Clear</button></div></div>`;
+    const options = (q.options || []).filter(o => o && !/^select/i.test(o));
+    const field = q.statement ? `<span class="tag">tick it on the form yourself</span><span class="grow"></span>`
+      : options.length ? `<select aria-label="Your answer">${["", ...options].map(o => `<option>${esc(o)}</option>`).join("")}</select><button class="btn small primary" data-answer>Save</button>`
+      : `<input type="text" placeholder="Your answer" aria-label="Your answer"><button class="btn small primary" data-answer>Save</button>`;
+    return `<div class="ask" data-label="${esc(q.label)}"><div class="q">${esc(q.label)}</div>
+      <div class="sub">${esc([...new Set(q.jobs)].join(", "))}</div>
+      <div class="ask-acts">${field}<button class="btn small" data-clear title="Jobs waiting only on this go back in her queue">Clear</button></div></div>`;
   }).join("")}</div>`;
 }
+function wireJobs(d) {
+  const body = $("jobsBody");
+  const busy = async (el, fn, reload = true) => { el.disabled = true; try { await fn(); } finally { el.disabled = false; } if (reload) loadJobs(); };
+  body.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { jobTab = b.dataset.tab; drawJobs(); });
+  body.querySelectorAll("[data-filter]").forEach(b => b.onclick = () => { stageFilter = b.dataset.filter; drawJobs(); });
+  body.querySelectorAll("[data-open]").forEach(el => el.onclick = e => { if (e.target.closest("[data-applied], [data-skip]")) return; busy(el, () => api().open_job(el.dataset.open), false); });
+  body.querySelectorAll("[data-skip]").forEach(b => b.onclick = () => busy(b, () => api().skip_job(b.dataset.skip)));
+  body.querySelectorAll("[data-applied]").forEach(b => b.onclick = () => busy(b, () => api().mark_applied(b.dataset.applied)));
+  body.querySelectorAll("[data-stage]").forEach(s => s.onchange = () => busy(s, () => api().set_stage(s.dataset.stage, s.value)));
+  body.querySelectorAll("[data-answer]").forEach(b => b.onclick = () => {
+    const box = b.closest(".ask"), field = box.querySelector("select, input");
+    if (field.value.trim()) busy(b, () => api().answer_question(box.dataset.label, field.value));
+  });
+  body.querySelectorAll("[data-clear]").forEach(b => b.onclick = () => busy(b, () => api().clear_question(b.closest(".ask").dataset.label)));
+  const check = $("checkEmail");
+  if (check) check.onclick = async () => { check.disabled = true; check.title = "Checking your email"; await api().check_email(); };
+  const start = $("startApplying");
+  if (start) start.onclick = async () => { start.disabled = true; await api().start_applying(); setTimeout(loadJobs, 1500); };
+  const setupBtn = $("setupBtn");
+  if (setupBtn) setupBtn.onclick = () => { showSetup = !showSetup; drawJobs(); };
+  const copy = $("copyKey");
+  if (copy) copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(d.key); copy.textContent = "Copied"; }
+    catch { copy.textContent = "Select it and press Ctrl+C"; }
+  };
+}
+$("jobSearch").addEventListener("input", drawJobs);
 
 // ---------- memory ----------
 async function loadMemory() { drawMemory(await api().memory()); }
 function drawMemory(d) {
   const body = $("memoryBody");
-  body.innerHTML = d.sections.map(s => `<h3 style="margin-top:14px">${esc(s.name)}</h3>` +
-    (s.items.length ? s.items.map(f => `<div class="mem"><span>${esc(f)}</span><span class="acts"><button class="icon-btn" data-forget="${esc(f)}">forget</button></span></div>`).join("")
-                    : '<div class="empty">Nothing yet.</div>')).join("");
+  body.innerHTML = d.sections.map(s => `<div class="mem-section"><h2>${esc(s.name)}</h2>` +
+    (s.items.length ? `<div class="mem-list">${s.items.map(f => `<div class="mem"><span>${esc(f)}</span><button class="ib" data-forget="${esc(f)}" aria-label="Forget" title="Forget">${ICON.cross}</button></div>`).join("")}</div>`
+                    : '<div class="empty">Nothing yet.</div>') + "</div>").join("");
   body.querySelectorAll("[data-forget]").forEach(b => b.onclick = async () => {
     if (!confirm(`Make her forget: "${b.dataset.forget}"?`)) return;
     drawMemory(await api().forget(b.dataset.forget));
@@ -465,13 +706,16 @@ function drawMemory(d) {
 }
 
 // ---------- start ----------
+show("chat");
 window.addEventListener("pywebviewready", async () => {
   const info = await api().hello();
   showVoice(info.voice);
   showAvatar(info.avatar);
   const projects = info.projects || [];
   $("pickProject").disabled = !projects.length;
-  $("projectNote").textContent = projects.length ? `A file from ${projects.join(", ")}` : "No project set up yet (the workspace server)";
+  $("pickProject").title = projects.length ? projects.join(", ") : "No project set up yet (the workspace server)";
   (info.problems || []).forEach(banner);
+  refreshJobs();
 });
 refresh();
+drawSend();

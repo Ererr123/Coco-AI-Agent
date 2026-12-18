@@ -375,6 +375,26 @@ and llama.cpp is GPU-bound here. Cap the avatar at 30 fps, render small, pause i
 minimized. **Gate:** generation and prompt-reading speed (phase 4 numbers) drop less than 5% with
 the avatar running. If they drop more: 2D (Live2D is lighter), lower fps, or render on the CPU.
 
+### B.6 The café redesign (2026-12-17)
+
+The first window worked but was wordy and cluttered. It was redesigned on a design canvas first, then built:
+
+- **Layout:** an icon rail (Chat, Jobs, Activity, Memory), a centred chat column, and beside the chat only, an
+  arched "café window" with her bust over a café scene (`ui/scenes/day.svg`, `night.svg`), her name, a status line
+  (click it to listen without "hey Coco"), mute and shrink-to-desktop.
+- **Day and night:** one set of CSS variables, swapped by `<html data-time="night">` from 19:00 to 07:00. The mascot
+  follows the same rule. Fonts (Inter, Fraunces; OFL) are bundled in `ui/fonts/`, so it works offline.
+- **Chat like Claude and Gemini:** her replies are plain text beside a cup mark whose steam rises while she works; a
+  shimmering line says the step she's on, finished steps stack above it and fold into one "✓ … ›" line when she's
+  done; copy, try again and read aloud sit under a reply; the send button becomes stop while she writes or talks.
+  Stop ends the reply at her next step (`agent.stop_requested`, `agent.Stopped`), undoes the half-finished turn
+  like an error does, and says no to a change waiting for approval.
+- **Jobs:** three tabs (Applied, To apply, Needs you), stage chips, one table and a search box. Setup problems are
+  one line with a button. A job alert is a card in the chat; on another panel she pops in at the corner with the
+  same canvas (moved, not a second one) and pauses again when it goes.
+- **Mascot:** a toolbar pill under her feet (move, open, talk, mute) and alerts with "Show me" / "Later". Its window
+  is taller (260×580) so an alert fits above her; the cut-out shape hides the empty space.
+
 ---
 
 ## C. Steps (in order, each one measured)
