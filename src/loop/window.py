@@ -96,6 +96,20 @@ def avatar_url() -> str | None:
     return f"avatar/{name}" if (AVATARS / name).is_file() else None
 
 
+ANIMATION_TYPES = (".fbx", ".vrma")
+
+
+def animation_urls() -> list[str]:
+    """Her body clips as the page loads them: the Mixamo files the user put in ui/avatar/anims/ (git-ignored;
+    Mixamo's terms don't allow sharing them). Names may have spaces, so each is URL-quoted. Empty: no clips, she
+    keeps her hand-made pose (avatar.js)."""
+    from urllib.parse import quote
+    folder = AVATARS / "anims"
+    if not folder.is_dir():
+        return []
+    return [f"avatar/anims/{quote(p.name)}" for p in sorted(folder.iterdir())
+            if p.is_file() and p.suffix.lower() in ANIMATION_TYPES]
+
 
 class Core:
     """Input in, events out. push(event: dict) sends one event to the page (both windows)."""
@@ -708,15 +722,41 @@ class App:
             time.sleep(SPEAKING_POLL_S)
 
     def _mouth(self) -> None:
-        """While she talks, her avatar's mouth gets the loudness of what's playing, straight from the sound card's
-        side (speaker.level), so it moves with the sound actually heard. Only the visible window gets it."""
+        """While she talks, her avatar gets a 60 Hz vowel mouth track per sentence (Stage 2 lip sync, speaker.on_track),
+        falling back to scalar loudness (speaker.level) only when no track is active. All page calls happen on this
+        thread so voice/stop threads never block on evaluate_js and scalar updates never race a track."""
         voice, was_open = self.core.voice, False
+        tracks: queue.SimpleQueue = queue.SimpleQueue()
+        track_active = False
+
+        if voice and getattr(voice, "speaker", None):
+            voice.speaker.on_track = tracks.put
+
         while voice and not self.core.stopping.is_set():
+            target = self.mascot if self.mascot_mode else self.main
+            # Drain queued tracks so the latest sentence or stop(None) always wins
+            latest = None
+            has_update = False
+            while True:
+                try:
+                    latest = tracks.get_nowait()
+                    has_update = True
+                except queue.Empty:
+                    break
+            if has_update:
+                if latest is None:
+                    track_active = False
+                    self._js(target, "coco.mouthTrack(null)")
+                else:
+                    track_active = True
+                    self._js(target, f"coco.mouthTrack({json.dumps(latest, separators=(',', ':'))})")
             speaking = not voice.speaker.idle.is_set()
-            if speaking or was_open:
+            if not speaking:
+                track_active = False
+            if (speaking and not track_active) or (not speaking and was_open):
                 value = mouth_open(voice.speaker.level) if speaking else 0.0
-                self._js(self.mascot if self.mascot_mode else self.main, f"coco.mouth({value})")
-                was_open = speaking
+                self._js(target, f"coco.mouth({value})")
+            was_open = speaking
             time.sleep(MOUTH_S if speaking else SPEAKING_POLL_S)
 
     def _js(self, w, call: str) -> None:
@@ -736,7 +776,8 @@ class App:
     def hello(self) -> dict:
         self.page_ready.set()
         return {"name": "Coco", "voice": self.voice_info(), "problems": self.problems,
-                "projects": [p["name"] for p in self.core.projects()], "avatar": avatar_url()}
+                "projects": [p["name"] for p in self.core.projects()], "avatar": avatar_url(),
+                "animations": animation_urls()}
 
     ## ---------- attaching files ----------
     PICK_TYPES = {

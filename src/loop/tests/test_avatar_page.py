@@ -1287,5 +1287,30 @@ class Avatar(unittest.TestCase):
         self.assertLess(got["earlyMove"], 0.02)                 ## No T-pose whip on the first rendered frames
         self.assertLess(got["hitR"], 0.02)                       ## Front strand hitRadius not inflated
 
+    @unittest.skipUnless(MODEL.exists(), "no avatar model here (ui/avatar/coco.vrm is git-ignored)")
+    def test_mouth_track_drives_vowel_shapes_and_clears(self):
+        got = self.page.evaluate("""async () => {
+            document.body.innerHTML = '<canvas style="width:200px;height:200px"></canvas>';
+            const { startAvatar } = await import('./avatar.js');
+            const av = await startAvatar(document.querySelector('canvas'), 'avatar/coco.vrm', { fps: 60 });
+            const face = av.vrm.expressionManager;
+            const frames = Array.from({ length: 120 }, () => [0, 0.8, 0, 0, 0.4]);
+            const open = Array.from({ length: 120 }, () => 0.8);
+            av.mouthTrack({ fps: 60, frames, open, stress: [0.2] });
+            const f0 = av.frames;
+            while (av.frames < f0 + 3) await new Promise(r => setTimeout(r, 20));
+            const during = { aa: face.getValue('aa'), ih: face.getValue('ih'), oh: face.getValue('oh') };
+            av.mouthTrack(null);
+            const f1 = av.frames;
+            while (av.frames < f1 + 3) await new Promise(r => setTimeout(r, 20));
+            const after = { aa: face.getValue('aa'), ih: face.getValue('ih'), oh: face.getValue('oh') };
+            av.pause(true);
+            return { during, after };
+        }""")
+        self.assertGreater(got["during"]["ih"], 0.5)
+        self.assertGreater(got["during"]["oh"], 0.2)
+        self.assertAlmostEqual(got["during"]["aa"], 0.0, places=2)
+        self.assertAlmostEqual(got["after"]["ih"], 0.0, places=2)
+
 if __name__ == "__main__":
     unittest.main()

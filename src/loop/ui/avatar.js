@@ -202,7 +202,8 @@ export async function startAvatar(canvas, url,
 
   // ---------- what she's doing ----------
   let state = "idle", detail = "", stateSince = 0;
-  let mouthTarget = 0, mouth = 0;
+  const VOWELS = ["aa", "ih", "ou", "ee", "oh"];
+  let mouthTarget = 0, mouth = 0, activeTrack = null;   // activeTrack: { fps, frames, open, stress, start }
   const goal = new T.Vector3(0, 0, 1);      // Where she means to look
   const eyeGoal = new T.Vector3(0, 0, 1);   // Where her eyes are headed: the goal, a beat after her head starts
   let goalChanged = 0;
@@ -342,6 +343,21 @@ export async function startAvatar(canvas, url,
       // A head turn brings a blink with it, as people do
       if (blinkT < 0 && t - goalChanged < d && Math.abs(goal.x - head.x.x) > 0.3 && Math.random() < 0.6) blinkT = 0;
       face.setValue("blink", blink);
+      const vOut = [0, 0, 0, 0, 0];
+      if (activeTrack && activeTrack.frames.length) {
+        const pos = ((now - activeTrack.startMs) / 1000) * (activeTrack.fps || 60);
+        if (pos >= activeTrack.frames.length) {
+          activeTrack = null;
+          mouthTarget = 0;
+        } else {
+          const i0 = Math.max(0, Math.floor(pos)), i1 = Math.min(activeTrack.frames.length - 1, i0 + 1);
+          const f = Math.max(0, Math.min(1, pos - i0));
+          for (let v = 0; v < 5; v++) vOut[v] = lerp(activeTrack.frames[i0][v] || 0, activeTrack.frames[i1][v] || 0, f);
+          const o0 = activeTrack.open ? activeTrack.open[i0] || 0 : Math.max(...vOut);
+          const o1 = activeTrack.open ? activeTrack.open[i1] || 0 : Math.max(...vOut);
+          mouthTarget = lerp(o0, o1, f);
+        }
+      }
       const k = mouthTarget > mouth ? 0.6 : 0.3;   // Opens fast, closes a little slower
       mouth = lerp(mouth, state === "speaking" || mouthTarget > 0 ? mouthTarget : 0, k);
       spring(smile, SMILE[state] ?? 0.2, 2, d);
@@ -354,8 +370,14 @@ export async function startAvatar(canvas, url,
           face.setValue(name + "Eyes", w * (1 - blink));     // A blink closes the squint too
         }
       }
-      face.setValue("aa", mouth * 0.9);
-      if (has("oh")) face.setValue("oh", mouth * 0.35 * (0.5 + 0.5 * Math.sin(t * 7)));
+      if (activeTrack) {
+        for (let v = 0; v < VOWELS.length; v++) if (has(VOWELS[v])) face.setValue(VOWELS[v], vOut[v]);
+      } else {
+        face.setValue("aa", mouth * 0.9);
+        for (let v = 1; v < VOWELS.length; v++) {
+          if (has(VOWELS[v])) face.setValue(VOWELS[v], VOWELS[v] === "oh" ? mouth * 0.35 * (0.5 + 0.5 * Math.sin(t * 7)) : 0);
+        }
+      }
     }
 
     // Match VRM.update(d) without its direct springBoneManager.update(d): run fixed-substep springs via body.js,
@@ -399,7 +421,13 @@ export async function startAvatar(canvas, url,
       }
       state = next; detail = det || "";
     },
-    mouth(v) { mouthTarget = Math.max(0, Math.min(1, Number(v) || 0)); },
+    mouth(v) { if (!activeTrack) mouthTarget = Math.max(0, Math.min(1, Number(v) || 0)); },
+    mouthTrack(track) {
+      activeTrack = track && Array.isArray(track.frames) && track.frames.length
+        ? { fps: track.fps || 60, frames: track.frames, open: track.open || null, stress: track.stress || [], startMs: performance.now() }
+        : null;
+      if (!activeTrack) mouthTarget = 0;
+    },
     pause(p) { paused = !!p; },
     get frames() { return frames; },   // Drawn so far (checking the fps cap and that it pauses)
     get clips() { return Object.fromEntries(Object.entries(library).map(([r, l]) => [r, l.map(c => c.name)])); },

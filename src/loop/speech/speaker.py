@@ -18,6 +18,8 @@ import time
 import numpy as np
 import sounddevice as sd
 
+from . import lipsync
+
 GAP_SECONDS = 0.12     ## Pause between sentences
 STALL_SECONDS = 1.0    ## The device hasn't asked for audio this long: it's gone, reopen it
 RETRY_SECONDS = 2.0    ## Between reopen attempts while it's gone
@@ -86,9 +88,10 @@ def find_device(name: str | None, kind: str):
 
 
 class Speaker:
-    def __init__(self, tts, device: str | None = None):
+    def __init__(self, tts, device: str | None = None, on_track=None):
         self.tts = tts
         self.device = device         ## As asked for (part of a name, or None for the system default)
+        self.on_track = on_track     ## Optional callback(track_or_None): Stage 2 60 Hz lip-sync mouth track
         self.texts: queue.Queue = queue.Queue()
         self.audio: queue.Queue = queue.Queue()
         self.generation = 0          ## Bumped by stop(): anything queued before it is dropped
@@ -139,6 +142,11 @@ class Speaker:
             self.pending = 0
             self.level = 0.0
             self.idle.set()
+        if self.on_track:
+            try:
+                self.on_track(None)
+            except Exception:
+                pass
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block until everything queued has been played (True) or the timeout passed (False)."""
@@ -201,6 +209,20 @@ class Speaker:
                 with self.buffer_lock:
                     self.buffer.append(np.concatenate([samples, gap]))
                     self.buffered += len(samples) + len(gap)
+            # Analyze AFTER audio is queued so lip sync adds zero latency to first-audio playback;
+            # emit None on failure so the page cleanly falls back to scalar loudness.
+            if self.on_track:
+                try:
+                    track = lipsync.analyze(samples, self.tts.sample_rate)
+                except Exception:
+                    track = None
+                with self.lock:
+                    still_current = generation == self.generation
+                if still_current:
+                    try:
+                        self.on_track(track)
+                    except Exception:
+                        pass
             while generation == self.generation:   ## Until the sound card has taken it all, or stop()
                 with self.buffer_lock:
                     if self.buffered <= 0:

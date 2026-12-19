@@ -170,6 +170,7 @@
       }
     },
     mouth(v) { if (avatar) avatar.mouth(v); },
+    mouthTrack(track) { if (avatar && avatar.mouthTrack) avatar.mouthTrack(track); },
     pause(p) { if (avatar) avatar.pause(p); },
     frames() { return avatar ? avatar.frames : 0; },
   };
