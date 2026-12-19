@@ -172,6 +172,7 @@
     mouth(v) { if (avatar) avatar.mouth(v); },
     mouthTrack(track) { if (avatar && avatar.mouthTrack) avatar.mouthTrack(track); },
     react(emotion) { if (avatar && avatar.react) avatar.react(emotion); },
+    gazeTo(gx, gy) { if (avatar && avatar.gazeTo) avatar.gazeTo(gx, gy); },
     pause(p) { if (avatar) avatar.pause(p); },
     frames() { return avatar ? avatar.frames : 0; },
   };

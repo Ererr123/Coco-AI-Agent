@@ -218,6 +218,7 @@ export async function startAvatar(canvas, url,
   const VOWELS = ["aa", "ih", "ou", "ee", "oh"];
   let mouthTarget = 0, mouth = 0, activeTrack = null;   // activeTrack: { fps, frames, open, stress, nextStress, startMs }
   let reactFace = null;                                 // { name, amount, until }
+  let customGaze = null;                                // { x, y } from mouse pointer (Stage 4 mascot)
   const stressNod = sp();
   const goal = new T.Vector3(0, 0, 1);      // Where she means to look
   const eyeGoal = new T.Vector3(0, 0, 1);   // Where her eyes are headed: the goal, a beat after her head starts
@@ -272,9 +273,10 @@ export async function startAvatar(canvas, url,
     // The longer she's idle, the less she moves (down to about half)
     const energy = state === "idle" ? 1 - 0.5 * Math.min(1, (t - stateSince) / 90) : 1;
 
-    // Gaze: a goal per state, idle picks its own. Her head turns first, her eyes arrive a beat later.
+    // Gaze: mouse override (Stage 4 mascot), state goal, or idle picks its own. Head turns first, eyes arrive a beat later.
     const g = GAZE[state], ae = state === "idle" && accent && accent.eyes, at = ae ? t - accent.start : 0;
-    if (g) lookTo(g.x, g.y, g.z, t);
+    if (customGaze && state !== "thinking" && state !== "tool") lookTo(customGaze.x, customGaze.y, 1, t);
+    else if (g) lookTo(g.x, g.y, g.z, t);
     else if (ae) { lookTo(0, 0, 1, t); nextGlance = t + rand(1, 2.5); }   // The clip turns her head
     else if (t > nextGlance) pickGlance(t);
     if (state === "tool" && /look|screen|image/.test(detail)) lookTo(0, -0.2, 1, t);   // Looking at your screen
@@ -475,6 +477,10 @@ export async function startAvatar(canvas, url,
         }
       }
       return true;
+    },
+    gazeTo(gx, gy) {
+      if (gx === null || gx === undefined || gy === null || gy === undefined) { customGaze = null; return; }
+      customGaze = { x: Math.max(-0.9, Math.min(0.9, Number(gx) || 0)), y: Math.max(-0.7, Math.min(0.7, Number(gy) || 0)) };
     },
     pause(p) { paused = !!p; },
     get frames() { return frames; },   // Drawn so far (checking the fps cap and that it pauses)

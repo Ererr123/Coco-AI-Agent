@@ -770,6 +770,69 @@ class App:
             was_open = speaking
             time.sleep(MOUTH_S if speaking else SPEAKING_POLL_S)
 
+    def _mascot_loop(self) -> None:
+        """Stage 4 roaming mascot: tracks mouse gaze and walks along the taskbar only while minimized to mascot."""
+        import mascot_brain as mb
+        mw, mh = self._mascot_size
+        brain = None
+        hwnd = 0
+        last_t = time.monotonic()
+        last_pos = (None, None)
+        last_gaze = (None, None)
+        while not self.core.stopping.is_set():
+            if not getattr(self, "mascot_mode", False) or self.mascot is None:
+                last_t = time.monotonic()
+                hwnd = 0
+                last_pos = (None, None)
+                time.sleep(0.25)
+                continue
+            if not hwnd:
+                try:
+                    hwnd = int(self.mascot.native.Handle.ToInt64())
+                except Exception:
+                    time.sleep(0.25)
+                    continue
+            rect = mb.get_window_rect(hwnd)
+            if brain is None:
+                sx, sy = (rect[0], rect[1]) if rect else (1200, 500)
+                brain = mb.MascotBrain(start_x=sx, start_y=sy, width=mw, height=mh)
+                if rect:
+                    last_pos = (rect[0], rect[1])
+            now = time.monotonic()
+            dt = now - last_t
+            last_t = now
+            mx, my = mb.get_cursor_pos()
+            work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
+            # Detect an external drag when the real window moved since our last SetWindowPos
+            external_move = False
+            window_x = None
+            if rect and last_pos[0] is not None:
+                if abs(rect[0] - last_pos[0]) > 2 or abs(rect[1] - last_pos[1]) > 2:
+                    external_move = True
+                    window_x = rect[0]
+                    last_pos = (rect[0], rect[1])
+            obs = mb.Observation(
+                screen_w=work_w,
+                screen_h=work_h,
+                taskbar_y=work_top + work_h,
+                work_left=work_left,
+                work_top=work_top,
+                mouse_x=mx,
+                mouse_y=my,
+                idle_s=mb.get_idle_seconds(),
+                dragging=external_move,
+                window_x=window_x,
+                now=now,
+            )
+            dec = brain.step(obs, dt)
+            if (dec.x, dec.y) != last_pos and dec.visible:
+                if mb.move_window(hwnd, dec.x, dec.y):
+                    last_pos = (dec.x, dec.y)
+            if dec.gaze != last_gaze:
+                last_gaze = dec.gaze
+                self._js(self.mascot, f"coco.gazeTo({dec.gaze[0]}, {dec.gaze[1]})")
+            time.sleep(0.08)
+
     def _js(self, w, call: str) -> None:
         if w is not None and w.events.loaded.is_set():
             try:
@@ -959,6 +1022,7 @@ class App:
         self.main.events.shown += self._dark_title_bar
         self.main.events.closed += self.quit
         threading.Thread(target=self._sender, daemon=True).start()
+        threading.Thread(target=self._mascot_loop, daemon=True).start()
         ## The job server the Chrome extension talks to (fills, logs applications): runs while she does
         try:
             import job_apply_server
