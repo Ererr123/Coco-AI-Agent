@@ -522,6 +522,14 @@ class Api:
 
     def send(self, text, ids=None):
         self._app.core.submit(text, ids)
+        try:
+            from speech import emotion
+            tag = emotion.classify(text)
+            if tag != "neutral":
+                target = self._app.mascot if self._app.mascot_mode else self._app.main
+                self._app._js(target, f"coco.react({json.dumps(tag)})")
+        except Exception:
+            pass
         return True
 
     def pick_files(self, kind):
@@ -749,7 +757,10 @@ class App:
                     self._js(target, "coco.mouthTrack(null)")
                 else:
                     track_active = True
+                    tag = latest.get("emotion")
                     self._js(target, f"coco.mouthTrack({json.dumps(latest, separators=(',', ':'))})")
+                    if tag:
+                        self._js(target, f"coco.react({json.dumps(tag)})")
             speaking = not voice.speaker.idle.is_set()
             if not speaking:
                 track_active = False

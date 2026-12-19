@@ -366,6 +366,7 @@ window.coco = {
   },
   mouth(v) { if (avatar) avatar.mouth(v); },     // Fallback: her voice's loudness while she talks
   mouthTrack(track) { if (avatar && avatar.mouthTrack) avatar.mouthTrack(track); },   // Stage 2: 60 Hz vowel track
+  react(emotion) { if (avatar && avatar.react) avatar.react(emotion); },              // Stage 3: reaction clip + face
   pause(p) { appPaused = !!p; placeAvatar(); },   // Minimized: the mascot draws her instead
   frames() { return avatar ? avatar.frames : 0; },
   show,                                           // Back from the mascot to a panel (Api.to_window)

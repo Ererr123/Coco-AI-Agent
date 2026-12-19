@@ -37,21 +37,21 @@ export function addLights(T, scene) {
 // her eyes without fighting the squint, and talking can loosen the mouth without losing the look.
 // The brows ride with the mouth part, so they ease off while she talks too.
 const FACES = {
-  smirk: {   // A small knowing smile, eyes a little narrowed, one more than the other
-    mouth: { Fcl_MTH_Fun: 0.32, Fcl_MTH_Small: 0.12, Fcl_BRW_Fun: 0.2 },
-    eyes: { Fcl_EYE_Joy_L: 0.22, Fcl_EYE_Joy_R: 0.1 },
+  smirk: {   // A clear knowing half-smile, brows eased, asymmetric narrowed eyes
+    mouth: { Fcl_MTH_Fun: 0.72, Fcl_MTH_Up: 0.35, Fcl_BRW_Fun: 0.55 },
+    eyes: { Fcl_EYE_Joy_L: 0.52, Fcl_EYE_Joy_R: 0.25 },
   },
-  grin: {    // Pleased with herself: a real smile, eyes narrowed
-    mouth: { Fcl_MTH_Joy: 0.45, Fcl_MTH_E: 0.15, Fcl_BRW_Joy: 0.3 },
-    eyes: { Fcl_EYE_Joy_L: 0.45, Fcl_EYE_Joy_R: 0.35 },
+  grin: {    // Pleased with herself: wide smug closed-mouth grin (Fcl_MTH_Joy opens the tongue) and smiling eyes
+    mouth: { Fcl_MTH_Fun: 0.85, Fcl_MTH_Up: 0.65, Fcl_BRW_Joy: 0.70 },
+    eyes: { Fcl_EYE_Joy_L: 0.62, Fcl_EYE_Joy_R: 0.55 },
   },
-  think: {   // Mouth pursed a little, brows drawn in
-    mouth: { Fcl_MTH_Small: 0.35, Fcl_MTH_Down: 0.15, Fcl_BRW_Angry: 0.22 },
-    eyes: { Fcl_EYE_Joy_R: 0.12 },
+  think: {   // Focused / unimpressed: brows clearly drawn in, mouth pursed down
+    mouth: { Fcl_MTH_Small: 0.65, Fcl_MTH_Down: 0.42, Fcl_BRW_Angry: 0.60 },
+    eyes: { Fcl_EYE_Angry: 0.35, Fcl_EYE_Joy_R: 0.25 },
   },
-  curious: { // Listening: brows up a touch, eyes open
-    mouth: { Fcl_MTH_Small: 0.12, Fcl_BRW_Surprised: 0.3 },
-    eyes: { Fcl_EYE_Surprised: 0.12 },
+  curious: { // Alert / listening: brows clearly lifted, eyes open wider
+    mouth: { Fcl_MTH_Small: 0.30, Fcl_BRW_Surprised: 0.80 },
+    eyes: { Fcl_EYE_Surprised: 0.55, Fcl_EYE_Spread: 0.35 },
   },
 };
 

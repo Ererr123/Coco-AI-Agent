@@ -18,7 +18,7 @@ import time
 import numpy as np
 import sounddevice as sd
 
-from . import lipsync
+from . import emotion, lipsync
 
 GAP_SECONDS = 0.12     ## Pause between sentences
 STALL_SECONDS = 1.0    ## The device hasn't asked for audio this long: it's gone, reopen it
@@ -197,12 +197,13 @@ class Speaker:
                 self._done_one(generation)
                 continue
             self.timings.append((sentence, time.perf_counter() - t0, len(samples) / self.tts.sample_rate))
-            self.audio.put((generation, samples))
+            self.audio.put((generation, samples, sentence))
 
     def _play_loop(self) -> None:
         gap = np.zeros(int(self.tts.sample_rate * GAP_SECONDS), np.float32)
         while True:
-            generation, samples = self.audio.get()
+            item = self.audio.get()
+            generation, samples, sentence = item if len(item) == 3 else (item[0], item[1], "")
             with self.lock:
                 if generation != self.generation:
                     continue
@@ -210,10 +211,13 @@ class Speaker:
                     self.buffer.append(np.concatenate([samples, gap]))
                     self.buffered += len(samples) + len(gap)
             # Analyze AFTER audio is queued so lip sync adds zero latency to first-audio playback;
-            # emit None on failure so the page cleanly falls back to scalar loudness.
+            # attach emotion tag from Coco's own sentence and emit None on failure for loudness fallback.
             if self.on_track:
                 try:
                     track = lipsync.analyze(samples, self.tts.sample_rate)
+                    tag = emotion.classify(sentence)
+                    if tag != "neutral":
+                        track["emotion"] = tag
                 except Exception:
                     track = None
                 with self.lock:

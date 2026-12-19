@@ -63,8 +63,21 @@ const ACCENT = { speaking: ["talk", [0.4, 1], [1.5, 3.5]],      // kind, first o
                  idle: ["fidget", [15, 30], [25, 50]] };
 const HOLD = new Set(["think"]);   // Stopped where her hand is nearest her face, and held: a beat too long
 const ACCENTS = Object.values(ACCENT).map(a => a[0]);
-const USED = [...new Set([...Object.values(BASE), ...ACCENTS])];
+const USED = [...new Set([...Object.values(BASE), ...ACCENTS, "react"])];
 const EYES_LAG = 0.22;   // Seconds after her head starts turning that her eyes follow
+// Stage 3 reactions (speech/emotion.py): temporary face override + matching upper-body react - *.fbx clip hints.
+const REACT_FACE = {
+  sarcastic: ["smirk", 0.8], amused: ["grin", 0.75], dismissive: ["think", 0.65],
+  relieved: ["smirk", 0.5], greet: ["grin", 0.7], curious: ["curious", 0.8],
+};
+const REACT_HINTS = {
+  sarcastic: ["sarcastically", "whatever"],
+  amused: ["dry chuckle"],
+  dismissive: ["dismissively", "annoyed"],
+  relieved: ["sighing in relief"],
+  greet: ["brief nod greet"],
+  curious: ["curious tilt"],
+};
 // Fidgets that look at something (by clip name): the clip turns her head, and her eyes get there after it, from
 // [start, end] seconds into the clip, to x (her left), y (up). Her own glances wait while one plays.
 const ACCENT_EYES = [[/Glance/, 1.5, 3.5, -0.75, -0.03],   // An unimpressed look off to her right
@@ -141,7 +154,7 @@ export async function startAvatar(canvas, url,
   new ResizeObserver(frame).observe(canvas);
 
   // ---------- her clips ----------
-  const library = clips && clips.length ? await loadClips(T, clips, vrm, USED, ACCENTS) : {};   // Only kinds she plays now
+  const library = clips && clips.length ? await loadClips(T, clips, vrm, USED, [...ACCENTS, "react"]) : {};   // Only kinds she plays now
   const has_ = role => !!(library[role] && library[role].length);
   // Clips only with an idle to stand in: every state falls back to it, so without one she'd stand in her rest pose
   // (a T-pose) or stay in a held thinking clip after she stopped thinking. Then she keeps the hand-made pose.
@@ -203,7 +216,9 @@ export async function startAvatar(canvas, url,
   // ---------- what she's doing ----------
   let state = "idle", detail = "", stateSince = 0;
   const VOWELS = ["aa", "ih", "ou", "ee", "oh"];
-  let mouthTarget = 0, mouth = 0, activeTrack = null;   // activeTrack: { fps, frames, open, stress, start }
+  let mouthTarget = 0, mouth = 0, activeTrack = null;   // activeTrack: { fps, frames, open, stress, nextStress, startMs }
+  let reactFace = null;                                 // { name, amount, until }
+  const stressNod = sp();
   const goal = new T.Vector3(0, 0, 1);      // Where she means to look
   const eyeGoal = new T.Vector3(0, 0, 1);   // Where her eyes are headed: the goal, a beat after her head starts
   let goalChanged = 0;
@@ -216,6 +231,10 @@ export async function startAvatar(canvas, url,
   // Idle: her face mostly rests; every few seconds a smirk comes and goes
   let mood = null, moodUntil = 0, nextMood = rand(3, 7);
   function moodFor(t) {
+    if (reactFace) {
+      if (t < reactFace.until) return [reactFace.name, reactFace.amount];
+      reactFace = null;
+    }
     if (state !== "idle") return FACE[state] || null;
     if (mood && t > moodUntil) { mood = null; nextMood = t + rand(5, 12); }
     if (!mood && t > nextMood) { mood = Math.random() < 0.8 ? ["smirk", rand(0.5, 0.8)] : ["grin", 0.4]; moodUntil = t + rand(2, 4); }
@@ -324,11 +343,12 @@ export async function startAvatar(canvas, url,
       if (B.head) B.head.rotation.set(0, 0, 0);
     }
 
-    // Head: follows where she looks, tilts with the state, a small nod with her voice; on top of the clip
+    // Head: follows where she looks, tilts with the state, a small nod with her voice + stress beats; on top of the clip
     spring(tilt, TILT[state] || 0, 3, d);
     spring(nod, state === "speaking" ? mouth * 0.0785 : 0, 8, d);   // Up to about 4.5 degrees with her voice
+    spring(stressNod, 0, 9, d);
     addRotation(B.neck, -head.y.x * 0.2, head.x.x * 0.25, 0);
-    addRotation(B.head, -head.y.x * 0.15 + nod.x + n(1) * 0.012, head.x.x * 0.2 + n(2) * 0.025,
+    addRotation(B.head, -head.y.x * 0.15 + nod.x + stressNod.x + n(1) * 0.012, head.x.x * 0.2 + n(2) * 0.025,
                 (mixer ? 0 : BASE_TILT) + tilt.x + n(3) * 0.018);
 
     // Face: blinking, a resting smile per state, and the mouth from her voice
@@ -345,11 +365,17 @@ export async function startAvatar(canvas, url,
       face.setValue("blink", blink);
       const vOut = [0, 0, 0, 0, 0];
       if (activeTrack && activeTrack.frames.length) {
-        const pos = ((now - activeTrack.startMs) / 1000) * (activeTrack.fps || 60);
+        const sec = (now - activeTrack.startMs) / 1000;
+        const pos = sec * (activeTrack.fps || 60);
         if (pos >= activeTrack.frames.length) {
           activeTrack = null;
           mouthTarget = 0;
         } else {
+          // Stage 3: nudge her head gently downward on each stress beat (skip stale beats after pause/hidden tab)
+          while (activeTrack.nextStress < activeTrack.stress.length && sec >= activeTrack.stress[activeTrack.nextStress]) {
+            if (sec - activeTrack.stress[activeTrack.nextStress] <= 0.15) stressNod.v += 0.9;
+            activeTrack.nextStress++;
+          }
           const i0 = Math.max(0, Math.floor(pos)), i1 = Math.min(activeTrack.frames.length - 1, i0 + 1);
           const f = Math.max(0, Math.min(1, pos - i0));
           for (let v = 0; v < 5; v++) vOut[v] = lerp(activeTrack.frames[i0][v] || 0, activeTrack.frames[i1][v] || 0, f);
@@ -415,18 +441,40 @@ export async function startAvatar(canvas, url,
   return {
     setState(s, det) {
       const next = s in SMILE ? s : "idle";
-      if (next !== state) {   // A new state: its own first move, and the last state's move eases out now
+      if (next !== state) {   // A new state: its own first move, and the last non-reaction move eases out now
         stateSince = elapsed; nextAccent = Infinity;
-        if (accent) { accent.end = Math.min(accent.end, elapsed + 0.5); accent.eyes = null; }   // Its look is over too
+        if (accent && !accent.isReact) { accent.end = Math.min(accent.end, elapsed + 0.5); accent.eyes = null; }
       }
       state = next; detail = det || "";
     },
     mouth(v) { if (!activeTrack) mouthTarget = Math.max(0, Math.min(1, Number(v) || 0)); },
     mouthTrack(track) {
       activeTrack = track && Array.isArray(track.frames) && track.frames.length
-        ? { fps: track.fps || 60, frames: track.frames, open: track.open || null, stress: track.stress || [], startMs: performance.now() }
+        ? { fps: track.fps || 60, frames: track.frames, open: track.open || null,
+            stress: Array.isArray(track.stress) ? track.stress : [], nextStress: 0, startMs: performance.now() }
         : null;
       if (!activeTrack) mouthTarget = 0;
+    },
+    react(emotion) {
+      const f = REACT_FACE[emotion];
+      if (!f) return false;
+      reactFace = { name: f[0], amount: f[1], until: elapsed + 2.4 };
+      const hints = REACT_HINTS[emotion];
+      if (mixer && has_("react") && hints && hints.length) {
+        const matches = library.react.filter(c => hints.some(h => c.name.toLowerCase().includes(h)));
+        if (matches.length) {
+          let match = matches[Math.floor(Math.random() * matches.length)];
+          if (matches.length > 1 && match === lastOf.react) match = matches[(matches.indexOf(match) + 1) % matches.length];
+          lastOf.react = match;
+          // Replace any in-flight accent immediately so the reaction lands on the beat
+          if (accent) { accent.action.stop(); accent = null; }
+          const action = mixer.clipAction(match);
+          action.reset(); action.setLoop(T.LoopOnce, 1); action.clampWhenFinished = true; action.play();
+          accent = { action, start: elapsed, end: elapsed + match.duration, clip: match, eyes: null, isReact: true };
+          nextAccent = accent.end + 1.5;
+        }
+      }
+      return true;
     },
     pause(p) { paused = !!p; },
     get frames() { return frames; },   // Drawn so far (checking the fps cap and that it pauses)
