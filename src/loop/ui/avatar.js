@@ -3,13 +3,38 @@
 //   state     idle (breathes, blinks, looks around), listening (looks at you, head tilt), thinking (glances away),
 //             tool (looks down; at the screen for a look), speaking (mouth), waiting (looks at you, half smile)
 //   mouth(v)  loudness of the audio playing right now (0..1, from speaker.py), so her mouth follows her voice
+// Her body (docs/coco-movement-plan.md, stage 1): with clips in ui/avatar/anims/ (anims.js), real motion plays and
+// crossfades by state, a different idle each time; without them, the hand-made pose below. Either way her gaze,
+// head, breathing, blinks and face are this file's layer on top. Her movement rules (docs/coco-look.md): nothing
+// loops on a short cycle, everything eases out, she's half a beat behind, and her eyes arrive last.
 // GPU budget (B.5): capped fps, small canvas, no shadows, and nothing drawn while the page is hidden.
 import * as T from "./vendor/three-vrm-bundle.js";
 import { addAccessories } from "./accessories.js";
 import { applyLook, addLights, addFaces } from "./look.js";
+import { loadClips } from "./anims.js";
+import { addBodyColliders, addSkirtColliders, calmFrontStrands, createSpringStepper, springFrontStrands } from "./body.js";
 
 const lerp = (a, b, k) => a + (b - a) * k;
 const rand = (a, b) => a + Math.random() * (b - a);
+
+// A critically damped spring: eases out, never overshoots or bounces. omega: how quickly it gets there.
+function spring(s, goal, omega, dt) {
+  const f = 1 + 2 * dt * omega, oo = omega * omega, hoo = dt * oo, hhoo = dt * hoo, inv = 1 / (f + hhoo);
+  const x = (f * s.x + dt * s.v + hhoo * goal) * inv;
+  s.v = (s.v + hoo * (goal - s.x)) * inv;
+  s.x = x;
+  return x;
+}
+const sp = (x = 0) => ({ x, v: 0 });
+
+// Smooth noise: wanders without a cycle you can spot (sines repeat; this doesn't)
+function makeNoise(seed) {
+  const r = i => { const s = Math.sin((i + seed * 101.7) * 127.1) * 43758.5453; return s - Math.floor(s); };
+  return t => {
+    const i = Math.floor(t), f = t - i, k = f * f * (3 - 2 * f);
+    return lerp(r(i), r(i + 1), k) * 2 - 1;
+  };
+}
 
 // Where she looks in each state, relative to her head (x: her left, y: up, z: towards you)
 const GAZE = {
@@ -17,7 +42,7 @@ const GAZE = {
   listening: { x: 0, y: 0, z: 1 },
   speaking: { x: 0, y: -0.02, z: 1 },
   waiting: { x: 0, y: 0, z: 1 },
-  thinking: { x: 0.45, y: 0.28, z: 0.8 },
+  thinking: { x: 0.45, y: 0.28, z: 0.8 },      // Up and to her left
   tool: { x: -0.1, y: -0.45, z: 0.7 },
 };
 const TILT = { listening: 0.09, thinking: -0.06, waiting: 0.05 };   // Head roll (radians)
@@ -27,11 +52,35 @@ const SMILE = { idle: 0.25, listening: 0.3, waiting: 0.45, speaking: 0.15, think
 const FACE = { listening: ["curious", 0.8], waiting: ["grin", 0.75], speaking: ["smirk", 0.45],
                thinking: ["think", 0.85], tool: ["think", 0.45] };
 const BASE_TILT = 0.06;   // Her head rests tilted a little to her right
+// Her clips (anims.js roles). Each state has a base she stands in (idle when she has no clip of its own kind), and
+// one-off moves dropped in on top now and then: a gesture while she talks, a nod while you talk, a fidget when idle.
+// The one-off moves are loaded upper body only: her hips and legs stay in the base, so her feet never slide.
+// While she runs a tool she stands in her idle and looks at the screen: the thinking clip holds her thumb 6 mm from her
+// lip with her head turned up and to the left, so looking down at the screen put her face into her hand.
+const BASE = { idle: "idle", waiting: "idle", listening: "idle", speaking: "idle", thinking: "think", tool: "idle" };
+const ACCENT = { speaking: ["talk", [0.4, 1], [1.5, 3.5]],      // kind, first one after (s), then one every (s)
+                 listening: ["listen", [2, 4], [4, 8]],         // Only while you're talking to her ("talk now")
+                 idle: ["fidget", [15, 30], [25, 50]] };
+const HOLD = new Set(["think"]);   // Stopped where her hand is nearest her face, and held: a beat too long
+const ACCENTS = Object.values(ACCENT).map(a => a[0]);
+const USED = [...new Set([...Object.values(BASE), ...ACCENTS])];
+const EYES_LAG = 0.22;   // Seconds after her head starts turning that her eyes follow
+// Fidgets that look at something (by clip name): the clip turns her head, and her eyes get there after it, from
+// [start, end] seconds into the clip, to x (her left), y (up). Her own glances wait while one plays.
+const ACCENT_EYES = [[/Glance/, 1.5, 3.5, -0.75, -0.03],   // An unimpressed look off to her right
+                     [/Cuff/, 1.2, 3.6, 0.3, -0.9],        // Down at the cuff she's fixing
+                     [/Glove/, 1.4, 3.8, -0.45, -0.9]];    // Down at her hand
+export function accentLook(name) {
+  const e = ACCENT_EYES.find(([re]) => re.test(name));
+  return e ? { from: e[1], to: e[2], x: e[3], y: e[4] } : null;
+}
 
 // keepFrame: keep the last drawn frame readable (the mascot traces her outline from it to shape its window)
 // pixelRatio: drawn pixels per screen pixel. The small mascot is drawn at 2x and shrunk by the page, which smooths
 // her hair and face; at 1x she looks blocky.
-export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFrame = false, pixelRatio = 0 } = {}) {
+// clips: URLs of her animation clips (window.py lists ui/avatar/anims/); none, she keeps the hand-made pose.
+export async function startAvatar(canvas, url,
+                                  { fps = 30, view = "bust", keepFrame = false, pixelRatio = 0, clips = [] } = {}) {
   const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "low-power",
                                          preserveDrawingBuffer: keepFrame });
   renderer.setPixelRatio(pixelRatio || Math.min(window.devicePixelRatio || 1, 1.5));
@@ -52,6 +101,13 @@ export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFr
   scene.add(vrm.scene);
   applyLook(T, vrm);
   const jewellery = addAccessories(T, vrm);   // Earring, tattoo: measured in her rest pose, before she moves
+  // Her body, measured from her mesh in her rest pose, for her hair to collide with; her hands push her coat skirt
+  // aside; her long white front strands hang on springs from her chin (not stiff from her crown) and swing less (body.js)
+  springFrontStrands(T, vrm);
+  addBodyColliders(T, vrm);
+  addSkirtColliders(T, vrm);
+  calmFrontStrands(vrm);
+  const springs = createSpringStepper(vrm);
 
   const bone = name => vrm.humanoid.getNormalizedBoneNode(name);
   const B = Object.fromEntries(["hips", "spine", "chest", "upperChest", "neck", "head", "leftUpperArm", "rightUpperArm",
@@ -61,7 +117,7 @@ export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFr
   const faces = addFaces(T, vrm);   // Her smirk and grin; empty for a model without VRoid's face shapes
   const smileName = faces.length ? null : has("relaxed") ? "relaxed" : has("happy") ? "happy" : null;
 
-  // Frame her: bust in the window, whole figure for the mascot
+  // Frame her: bust in the window, whole figure for the mascot (measured in her rest pose, before any clip)
   vrm.scene.updateMatrixWorld(true);
   const headPos = new T.Vector3();
   (B.head || vrm.scene).getWorldPosition(headPos);
@@ -84,13 +140,78 @@ export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFr
   frame();
   new ResizeObserver(frame).observe(canvas);
 
+  // ---------- her clips ----------
+  const library = clips && clips.length ? await loadClips(T, clips, vrm, USED, ACCENTS) : {};   // Only kinds she plays now
+  const has_ = role => !!(library[role] && library[role].length);
+  // Clips only with an idle to stand in: every state falls back to it, so without one she'd stand in her rest pose
+  // (a T-pose) or stay in a held thinking clip after she stopped thinking. Then she keeps the hand-made pose.
+  const mixer = has_("idle") ? new T.AnimationMixer(vrm.scene) : null;
+  // Where a held clip stops: the moment one hand is nearest her head (hand to chin), found by stepping through it
+  const holdAt = new Map();
+  const hands = [B.leftHand, B.rightHand].filter(Boolean);
+  for (const role of HOLD) for (const clip of B.head && hands.length ? library[role] || [] : []) {
+    const m = new T.AnimationMixer(vrm.scene), a = m.clipAction(clip), hp = new T.Vector3(), hand = new T.Vector3();
+    a.play();
+    let best = clip.duration * 0.5, near = Infinity;
+    for (let k = 1; k < 24; k++) {
+      m.setTime(clip.duration * k / 24); vrm.scene.updateMatrixWorld(true); B.head.getWorldPosition(hp);
+      for (const h of hands) {
+        const dist = h.getWorldPosition(hand).distanceTo(hp);
+        if (dist < near) { near = dist; best = clip.duration * k / 24; }
+      }
+    }
+    a.stop(); m.uncacheRoot(vrm.scene); vrm.humanoid.resetNormalizedPose();
+    holdAt.set(clip, best);
+  }
+  // The clip's pose of each bone we add to (head, neck, chest), as the mixer last set it: rest until then
+  const clipPose = new Map(["neck", "head", "chest"].map(bone).filter(Boolean).map(b => [b, new T.Quaternion()]));
+  const lastOf = {};   // The last clip of each kind: never the same twice running
+  function pick(role) {
+    const list = library[role];
+    let clip = list[Math.floor(Math.random() * list.length)];
+    if (list.length > 1 && clip === lastOf[role]) clip = list[(list.indexOf(clip) + 1) % list.length];
+    return (lastOf[role] = clip);
+  }
+  // The base: clips crossfading by weight (fades), one at full weight once a fade is done
+  const fades = new Map();   // action -> { w, to, rate }
+  const base = { role: null, clip: null, action: null, until: 0 };
+  function playBase(role, t, fade) {
+    const clip = pick(role), action = mixer.clipAction(clip);
+    if (action !== base.action) {
+      action.reset();
+      action.setLoop(HOLD.has(role) ? T.LoopOnce : T.LoopRepeat, Infinity);
+      action.clampWhenFinished = true;
+      action.play();
+      for (const f of fades.values()) Object.assign(f, { to: 0, rate: 1 / fade });
+      // The first clip starts at full weight: whatever weight is missing shows her rest pose, a T-pose
+      fades.set(action, { w: !base.action ? 1 : fades.has(action) ? fades.get(action).w : 0, to: 1, rate: 1 / fade });
+    }
+    action.paused = false;
+    // A short clip loops a few times, a long one plays through; then another of the same kind takes over
+    base.until = HOLD.has(role) ? Infinity : t + Math.max(clip.duration * Math.ceil(9 / Math.max(clip.duration, 1)), rand(9, 15));
+    Object.assign(base, { role, clip, action });
+  }
+  // One-off moves: blended in over a third of a second, out over half a second as the clip ends
+  let accent = null, nextAccent = Infinity;
+  const ease = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  function accentFor(s, det) {
+    const a = ACCENT[s];
+    if (!a || !has_(a[0]) || (s === "listening" && det !== "talk now")) return null;
+    return a;
+  }
+
   // ---------- what she's doing ----------
-  let state = "idle", detail = "";
+  let state = "idle", detail = "", stateSince = 0;
   let mouthTarget = 0, mouth = 0;
-  const gaze = new T.Vector3(0, 0, 1), gazeGoal = new T.Vector3(0, 0, 1);
+  const goal = new T.Vector3(0, 0, 1);      // Where she means to look
+  const eyeGoal = new T.Vector3(0, 0, 1);   // Where her eyes are headed: the goal, a beat after her head starts
+  let goalChanged = 0;
+  const head = { x: sp(), y: sp(0) }, eyes = { x: sp(), y: sp() }, chestTurn = sp();
   let nextGlance = 0, nextBlink = rand(1, 4), blinkT = -1;
-  let tilt = 0, smile = 0, nod = 0, gesture = 0, shift = 0, shiftGoal = 0, nextShift = rand(4, 9);
-  const faceW = Object.fromEntries(faces.filter(n => !n.endsWith("Eyes")).map(n => [n, 0]));
+  const tilt = sp(), smile = sp(), nod = sp(), gesture = sp(), shift = sp();
+  let shiftGoal = 0, nextShift = rand(4, 9);
+  const noise = [1, 2, 3, 4, 5, 6].map(makeNoise);
+  const faceW = Object.fromEntries(faces.filter(n => !n.endsWith("Eyes")).map(n => [n, sp()]));
   // Idle: her face mostly rests; every few seconds a smirk comes and goes
   let mood = null, moodUntil = 0, nextMood = rand(3, 7);
   function moodFor(t) {
@@ -99,55 +220,115 @@ export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFr
     if (!mood && t > nextMood) { mood = Math.random() < 0.8 ? ["smirk", rand(0.5, 0.8)] : ["grin", 0.4]; moodUntil = t + rand(2, 4); }
     return mood;
   }
-
+  function lookTo(x, y, z, t) {
+    if (Math.abs(goal.x - x) + Math.abs(goal.y - y) > 0.02) goalChanged = t;
+    goal.set(x, y, z);
+  }
   function pickGlance(t) {
     // Idle: mostly at you, sometimes off to the side for a moment
     const away = Math.random() < 0.45;
-    gazeGoal.set(away ? rand(-0.5, 0.5) : rand(-0.08, 0.08), away ? rand(-0.15, 0.2) : rand(-0.04, 0.04), 1);
+    lookTo(away ? rand(-0.5, 0.5) : rand(-0.08, 0.08), away ? rand(-0.15, 0.2) : rand(-0.04, 0.04), 1, t);
     nextGlance = t + (away ? rand(0.8, 2) : rand(2.5, 6));
   }
 
-  let last = performance.now(), elapsed = 0, since = 0, paused = false, frames = 0;
-  const step = 1 / fps;
+  const qOffset = new T.Quaternion(), eOffset = new T.Euler();
+  function addRotation(b, x, y, z) {   // On top of whatever the clip set this frame
+    if (!b) return;
+    qOffset.setFromEuler(eOffset.set(x, y, z));
+    b.quaternion.multiply(qOffset);
+  }
+
+  let last = performance.now(), elapsed = 0, since = 0, paused = false, frames = 0, settled = false;
+  const step = 1 / fps, stepGate = step * 0.85;   // Small tolerance prevents rAF beat/skip micro-stutter
   function tick() {
     requestAnimationFrame(tick);
     const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
     last = now;
     if (paused || document.hidden) return;
     since += dt;
-    if (since < step) return;           // fps cap: the GPU is mostly hers (the language model's)
+    if (since < stepGate) return;       // fps cap: the GPU is mostly hers (the language model's)
     const d = since; since = 0; elapsed += d;
     const t = elapsed;
+    // The longer she's idle, the less she moves (down to about half)
+    const energy = state === "idle" ? 1 - 0.5 * Math.min(1, (t - stateSince) / 90) : 1;
 
-    // Gaze: a goal per state, idle picks its own; eyes move fast, the head follows slowly
-    const g = GAZE[state];
-    if (g) gazeGoal.set(g.x, g.y, g.z);
+    // Gaze: a goal per state, idle picks its own. Her head turns first, her eyes arrive a beat later.
+    const g = GAZE[state], ae = state === "idle" && accent && accent.eyes, at = ae ? t - accent.start : 0;
+    if (g) lookTo(g.x, g.y, g.z, t);
+    else if (ae) { lookTo(0, 0, 1, t); nextGlance = t + rand(1, 2.5); }   // The clip turns her head
     else if (t > nextGlance) pickGlance(t);
-    if (state === "tool" && /look|screen|image/.test(detail)) gazeGoal.set(0, -0.2, 1);   // Looking at your screen
-    gaze.lerp(gazeGoal, 1 - Math.exp(-d * 12));
-    target.position.set(headPos.x + gaze.x, headPos.y + gaze.y, headPos.z + gaze.z * 1.2);
+    if (state === "tool" && /look|screen|image/.test(detail)) lookTo(0, -0.2, 1, t);   // Looking at your screen
+    if (t - goalChanged > EYES_LAG) eyeGoal.copy(goal);
+    if (ae && at > ae.from && at < ae.to) eyeGoal.set(ae.x, ae.y, 1);
+    spring(head.x, goal.x, 4.5, d); spring(head.y, goal.y, 4.5, d);
+    spring(eyes.x, eyeGoal.x, 9, d); spring(eyes.y, eyeGoal.y, 9, d);
+    target.position.set(headPos.x + eyes.x.x, headPos.y + eyes.y.x, headPos.z + 1.2);
+    spring(chestTurn, head.x.x * 0.35, 2.2, d);   // Shoulders follow the head, slower
 
-    // Body: relaxed, breathing, a slow sway, and now and then her weight moves to the other hip
-    if (t > nextShift) { shiftGoal = shiftGoal > 0 ? rand(-1, -0.4) : rand(0.4, 1); nextShift = t + rand(6, 14); }
-    shift = lerp(shift, shiftGoal, 1 - Math.exp(-d * 1.2));
-    const breath = Math.sin(t * 1.6), sway = Math.sin(t * 0.35);
-    if (B.hips) { B.hips.rotation.z = shift * 0.035 - sway * 0.015; B.hips.rotation.y = sway * 0.03; }
-    if (B.spine) { B.spine.rotation.x = 0.02 + breath * 0.012; B.spine.rotation.z = -shift * 0.03 + sway * 0.012; }
-    if (B.chest) { B.chest.rotation.x = breath * 0.018; B.chest.rotation.y = -sway * 0.02; }
-    // Talking: her right hand comes up and moves with her voice; thinking: a little slower to settle
-    const talking = state === "speaking" ? 0.55 + mouth * 0.8 : 0;
-    gesture = lerp(gesture, Math.min(1, talking), 1 - Math.exp(-d * (talking ? 3 : 1.5)));
-    poseArms(breath, sway, gesture, t);
-
-    // Head: follows the eyes a little, tilts with the state, nods while talking
-    tilt = lerp(tilt, TILT[state] || 0, 1 - Math.exp(-d * 3));
-    nod = state === "speaking" ? lerp(nod, mouth * 0.05, 0.3) : lerp(nod, 0, 0.1);
-    if (B.neck) { B.neck.rotation.y = gaze.x * 0.25; B.neck.rotation.x = -gaze.y * 0.2; }
-    if (B.head) {
-      B.head.rotation.y = gaze.x * 0.2 + Math.sin(t * 0.5) * 0.02;
-      B.head.rotation.x = -gaze.y * 0.15 + nod + Math.sin(t * 0.8) * 0.01;
-      B.head.rotation.z = BASE_TILT + tilt + Math.sin(t * 0.4) * 0.015;
+    // Body: a clip when she has them, else the hand-made pose
+    const breath = Math.sin(t * 1.6);
+    const n = k => noise[k]((t + k * 17) * 0.23) * energy;   // Slow wandering, never on a cycle
+    if (mixer) {
+      const want = has_(BASE[state]) ? BASE[state] : has_("idle") ? "idle" : null;
+      if (want && want !== base.role) playBase(want, t, HOLD.has(want) ? 0.9 : 0.7);
+      else if (want && t > base.until) playBase(want, t, 1.4);
+      if (base.action && base.role === "idle") base.action.timeScale = 0.85 + 0.15 * energy;
+      if (base.action && holdAt.has(base.clip) && base.action.time >= holdAt.get(base.clip)) base.action.paused = true;
+      // A one-off move now and then (fidgets get rarer the longer she's idle)
+      const spec = accentFor(state, detail);
+      if (!spec) nextAccent = Infinity;
+      else if (nextAccent === Infinity) nextAccent = t + rand(...spec[1]);
+      else if (!accent && t > nextAccent) {
+        const clip = pick(spec[0]), action = mixer.clipAction(clip);
+        action.reset(); action.setLoop(T.LoopOnce, 1); action.clampWhenFinished = true; action.play();
+        accent = { action, start: t, end: t + clip.duration, clip, eyes: accentLook(clip.name) };
+        nextAccent = accent.end + rand(...spec[2]) / (state === "idle" ? energy : 1);
+      }
+      let e = 0;
+      if (accent) {
+        if (t >= accent.end) { accent.action.stop(); accent = null; }
+        else e = ease((t - accent.start) / 0.35) * ease((accent.end - t) / 0.5);
+      }
+      for (const [a, f] of fades) {
+        f.w += Math.sign(f.to - f.w) * Math.min(Math.abs(f.to - f.w), f.rate * d);
+        if (f.w <= 0 && f.to === 0) { a.stop(); fades.delete(a); }
+      }
+      // The base weights always add up to 1: a new state in the middle of a crossfade left them short (down to 0.4),
+      // and three.js fills whatever is missing with her rest pose, a T-pose, so her arms flew up for a moment
+      let total = 0;
+      for (const f of fades.values()) total += ease(f.w);
+      for (const [a, f] of fades) a.setEffectiveWeight(total > 0 ? ease(f.w) / total : 0);
+      // The move goes over the base at full weight: three.js gives it a share e/(1-e) of 1+e/(1-e), that is e, on the
+      // bones it moves; her hips and legs, which it doesn't, stay all base
+      if (accent) accent.action.setEffectiveWeight(Math.min(e, 0.999) / (1 - Math.min(e, 0.999)));
+      // three.js only writes a bone when the clip's value changed since last frame. A held clip (thinking) doesn't,
+      // so what we add on top (her gaze) would stay and pile up frame after frame. Put back the clip's own pose from
+      // last frame first, then let the mixer write what's new.
+      clipPose.forEach((q, b) => b.quaternion.copy(q));
+      mixer.update(d);
+      clipPose.forEach((q, b) => q.copy(b.quaternion));
+      addRotation(B.chest, 0, -chestTurn.x * 0.25, 0);
+    } else {
+      if (t > nextShift) { shiftGoal = shiftGoal > 0 ? rand(-1, -0.4) : rand(0.4, 1); nextShift = t + rand(15, 20); }
+      spring(shift, shiftGoal * energy, 1.1, d);
+      const sway = n(0);
+      if (B.hips) { B.hips.rotation.z = shift.x * 0.035 - sway * 0.015; B.hips.rotation.y = sway * 0.03; }
+      if (B.spine) { B.spine.rotation.x = 0.02 + breath * 0.012; B.spine.rotation.z = -shift.x * 0.03 + sway * 0.012; }
+      if (B.chest) { B.chest.rotation.set(breath * 0.018, -sway * 0.02 - chestTurn.x * 0.25, 0); }
+      // Talking: her right hand comes up and moves with her voice
+      const talking = state === "speaking" ? Math.min(1, 0.55 + mouth * 0.8) : 0;
+      spring(gesture, talking, talking ? 3.5 : 2, d);
+      poseArms(breath, sway, gesture.x, t);
+      if (B.neck) B.neck.rotation.set(0, 0, 0);
+      if (B.head) B.head.rotation.set(0, 0, 0);
     }
+
+    // Head: follows where she looks, tilts with the state, a small nod with her voice; on top of the clip
+    spring(tilt, TILT[state] || 0, 3, d);
+    spring(nod, state === "speaking" ? mouth * 0.0785 : 0, 8, d);   // Up to about 4.5 degrees with her voice
+    addRotation(B.neck, -head.y.x * 0.2, head.x.x * 0.25, 0);
+    addRotation(B.head, -head.y.x * 0.15 + nod.x + n(1) * 0.012, head.x.x * 0.2 + n(2) * 0.025,
+                (mixer ? 0 : BASE_TILT) + tilt.x + n(3) * 0.018);
 
     // Face: blinking, a resting smile per state, and the mouth from her voice
     if (face) {
@@ -158,34 +339,44 @@ export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFr
         blink = blinkT < 0.07 ? blinkT / 0.07 : Math.max(0, 1 - (blinkT - 0.07) / 0.1);
         if (blinkT > 0.17) { blinkT = -1; nextBlink = t + (Math.random() < 0.2 ? 0.25 : rand(2, 5.5)); }
       }
+      // A head turn brings a blink with it, as people do
+      if (blinkT < 0 && t - goalChanged < d && Math.abs(goal.x - head.x.x) > 0.3 && Math.random() < 0.6) blinkT = 0;
       face.setValue("blink", blink);
       const k = mouthTarget > mouth ? 0.6 : 0.3;   // Opens fast, closes a little slower
       mouth = lerp(mouth, state === "speaking" || mouthTarget > 0 ? mouthTarget : 0, k);
-      smile = lerp(smile, SMILE[state] ?? 0.2, 1 - Math.exp(-d * 2));
-      if (smileName) face.setValue(smileName, smile * (1 - mouth * 0.6));
+      spring(smile, SMILE[state] ?? 0.2, 2, d);
+      if (smileName) face.setValue(smileName, smile.x * (1 - mouth * 0.6));
       if (faces.length) {
         const [want, amount] = moodFor(t) || [null, 0];
         for (const name in faceW) {
-          faceW[name] = lerp(faceW[name], name === want ? amount : 0, 1 - Math.exp(-d * 2.5));
-          face.setValue(name, faceW[name] * (1 - mouth * 0.7));        // Her mouth needs room to talk
-          face.setValue(name + "Eyes", faceW[name] * (1 - blink));     // A blink closes the squint too
+          const w = Math.max(0, spring(faceW[name], name === want ? amount : 0, 2.5, d));
+          face.setValue(name, w * (1 - mouth * 0.7));        // Her mouth needs room to talk
+          face.setValue(name + "Eyes", w * (1 - blink));     // A blink closes the squint too
         }
       }
       face.setValue("aa", mouth * 0.9);
       if (has("oh")) face.setValue("oh", mouth * 0.35 * (0.5 + 0.5 * Math.sin(t * 7)));
     }
 
-    vrm.update(d);
+    // Match VRM.update(d) without its direct springBoneManager.update(d): run fixed-substep springs via body.js,
+    // settling silently from the first applied pose before the first rendered frame so hair never pops on load.
+    vrm.humanoid.update();
+    if (vrm.lookAt) vrm.lookAt.update(d);
+    if (vrm.expressionManager) vrm.expressionManager.update();
+    if (vrm.nodeConstraintManager) vrm.nodeConstraintManager.update();
+    if (!settled) { settled = true; springs.settle(1.0); }
+    else springs.step(d);
+    if (vrm.materials) vrm.materials.forEach(m => { if (m.update) m.update(d); });
     if (jewellery) jewellery.update(d);
     renderer.render(scene, camera);
     frames++;
   }
-  // Arms: both hang relaxed, elbows a little bent, swinging slightly with her sway. While she talks her right
-  // forearm comes up in front of her and moves with her voice. (Normalized VRM bones: rest is a T-pose; her
-  // right arm lies along -x, so +z on the upper arm lowers it, -x swings it forward and +y bends the forearm forward.)
+  // Arms without clips: both hang relaxed, elbows a little bent, swinging slightly with her sway. While she talks
+  // her right forearm comes up in front of her and moves with her voice. (Normalized VRM bones: rest is a T-pose;
+  // her right arm lies along -x, so +z on the upper arm lowers it, -x swings it forward and +y bends the forearm.)
   function poseArms(breath, sway, g, t) {
     const set = (b, x, y, z) => b && b.rotation.set(x, y, z);
-    const beat = Math.sin(t * 2.3) * 0.12 + Math.sin(t * 3.7) * 0.06;   // Hand movement while talking
+    const beat = noise[4](t * 1.3) * 0.15 + noise[5](t * 2.1) * 0.06;   // Hand movement while talking
     set(B.rightShoulder, 0, 0, 0.04 + breath * 0.008);
     set(B.rightUpperArm, 0.05 + sway * 0.03 - g * 0.35, 0, 1.22 - g * 0.05 + breath * 0.01);
     set(B.rightLowerArm, 0, 0.22 + g * (1.3 + beat), 0);
@@ -200,10 +391,22 @@ export async function startAvatar(canvas, url, { fps = 30, view = "bust", keepFr
   tick();
 
   return {
-    setState(s, det) { state = s in SMILE ? s : "idle"; detail = det || ""; },
+    setState(s, det) {
+      const next = s in SMILE ? s : "idle";
+      if (next !== state) {   // A new state: its own first move, and the last state's move eases out now
+        stateSince = elapsed; nextAccent = Infinity;
+        if (accent) { accent.end = Math.min(accent.end, elapsed + 0.5); accent.eyes = null; }   // Its look is over too
+      }
+      state = next; detail = det || "";
+    },
     mouth(v) { mouthTarget = Math.max(0, Math.min(1, Number(v) || 0)); },
     pause(p) { paused = !!p; },
     get frames() { return frames; },   // Drawn so far (checking the fps cap and that it pauses)
+    get clips() { return Object.fromEntries(Object.entries(library).map(([r, l]) => [r, l.map(c => c.name)])); },
+    get body() {
+      return base.role ? { role: base.role, clip: base.clip.name, held: !!(base.action && base.action.paused),
+                           accent: accent ? accent.clip.name : null } : null;
+    },
     vrm, camera,
   };
 }

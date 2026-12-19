@@ -175,16 +175,18 @@
   };
   // Her 3D model, whole figure, at a lower frame rate than the window (avatar.js); else the placeholder
   window.addEventListener("pywebviewready", async () => {
+    let clips = [];
     try {
       const info = await api().hello();
       if (info && info.voice) applyVoice(info.voice);
+      if (info && Array.isArray(info.animations)) clips = info.animations;
     } catch (e) { console.error(e); }
     const url = await api().avatar();
     if (!url) return;
     try {
       const { startAvatar } = await import("./avatar.js");
       avatar = await startAvatar(document.getElementById("avatar3d"), url,
-                                 { fps: 20, view: "full", keepFrame: true, pixelRatio: Math.min(3, 2 * (devicePixelRatio || 1)) });
+                                 { fps: 20, view: "full", keepFrame: true, pixelRatio: Math.min(3, 2 * (devicePixelRatio || 1)), clips });
       document.getElementById("avatar3d").hidden = false;
       document.getElementById("placeholder").hidden = true;
     } catch (e) { console.error(e); }

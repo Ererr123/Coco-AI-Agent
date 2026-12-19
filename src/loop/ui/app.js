@@ -91,13 +91,13 @@ function setState(state, detail) {
 
 // ---------- her avatar (avatar.js): the 3D model when there is one, else the placeholder picture ----------
 // One canvas: in her arch beside the chat, or in the pop-in's little window elsewhere. Paused when not seen.
-let avatar = null, appPaused = false;
+let avatar = null, appPaused = false, clipUrls = [];   // clipUrls: her body clips (window.py, animation_urls)
 async function showAvatar(url) {
   $("addModel").hidden = !!url;
   if (!url) return;
   try {
     const { startAvatar } = await import("./avatar.js");
-    avatar = await startAvatar($("avatar3d"), url, { fps: 30, view: "bust" });
+    avatar = await startAvatar($("avatar3d"), url, { fps: 60, view: "bust", clips: clipUrls });
     avatar.setState(...lastState);
     $("avatar3d").hidden = false;
     $("placeholder").hidden = true;
@@ -710,6 +710,7 @@ show("chat");
 window.addEventListener("pywebviewready", async () => {
   const info = await api().hello();
   showVoice(info.voice);
+  clipUrls = Array.isArray(info.animations) ? info.animations : [];
   showAvatar(info.avatar);
   const projects = info.projects || [];
   $("pickProject").disabled = !projects.length;
