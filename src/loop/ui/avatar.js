@@ -63,7 +63,7 @@ const ACCENT = { speaking: ["talk", [0.4, 1], [1.5, 3.5]],      // kind, first o
                  idle: ["fidget", [15, 30], [25, 50]] };
 const HOLD = new Set(["think"]);   // Stopped where her hand is nearest her face, and held: a beat too long
 const ACCENTS = Object.values(ACCENT).map(a => a[0]);
-const USED = [...new Set([...Object.values(BASE), ...ACCENTS, "react"])];
+const USED = [...new Set([...Object.values(BASE), ...ACCENTS, "react", "point"])];
 const EYES_LAG = 0.22;   // Seconds after her head starts turning that her eyes follow
 // Stage 3 reactions (speech/emotion.py): temporary face override + matching upper-body react - *.fbx clip hints.
 const REACT_FACE = {
@@ -154,7 +154,7 @@ export async function startAvatar(canvas, url,
   new ResizeObserver(frame).observe(canvas);
 
   // ---------- her clips ----------
-  const library = clips && clips.length ? await loadClips(T, clips, vrm, USED, [...ACCENTS, "react"]) : {};   // Only kinds she plays now
+  const library = clips && clips.length ? await loadClips(T, clips, vrm, USED, [...ACCENTS, "react", "point"]) : {};   // Only kinds she plays now
   const has_ = role => !!(library[role] && library[role].length);
   // Clips only with an idle to stand in: every state falls back to it, so without one she'd stand in her rest pose
   // (a T-pose) or stay in a held thinking clip after she stopped thinking. Then she keeps the hand-made pose.
@@ -219,6 +219,7 @@ export async function startAvatar(canvas, url,
   let mouthTarget = 0, mouth = 0, activeTrack = null;   // activeTrack: { fps, frames, open, stress, nextStress, startMs }
   let reactFace = null;                                 // { name, amount, until }
   let customGaze = null;                                // { x, y } from mouse pointer (Stage 4 mascot)
+  let pointTarget = null;                               // { x, y, until } gaze while a Stage 5 point clip plays
   const stressNod = sp();
   const goal = new T.Vector3(0, 0, 1);      // Where she means to look
   const eyeGoal = new T.Vector3(0, 0, 1);   // Where her eyes are headed: the goal, a beat after her head starts
@@ -273,13 +274,14 @@ export async function startAvatar(canvas, url,
     // The longer she's idle, the less she moves (down to about half)
     const energy = state === "idle" ? 1 - 0.5 * Math.min(1, (t - stateSince) / 90) : 1;
 
-    // Gaze: mouse override (Stage 4 mascot), state goal, or idle picks its own. Head turns first, eyes arrive a beat later.
+    // Gaze: pointing target (Stage 5), mouse override (Stage 4 mascot), state goal, or idle picks its own.
     const g = GAZE[state], ae = state === "idle" && accent && accent.eyes, at = ae ? t - accent.start : 0;
-    if (customGaze && state !== "thinking" && state !== "tool") lookTo(customGaze.x, customGaze.y, 1, t);
+    if (pointTarget && t < pointTarget.until) lookTo(pointTarget.x * 0.75, pointTarget.y * 0.65, 1, t);
+    else if (customGaze && state !== "thinking" && state !== "tool") lookTo(customGaze.x, customGaze.y, 1, t);
     else if (g) lookTo(g.x, g.y, g.z, t);
     else if (ae) { lookTo(0, 0, 1, t); nextGlance = t + rand(1, 2.5); }   // The clip turns her head
     else if (t > nextGlance) pickGlance(t);
-    if (state === "tool" && /look|screen|image/.test(detail)) lookTo(0, -0.2, 1, t);   // Looking at your screen
+    if (state === "tool" && /look|screen|image/.test(detail) && !(pointTarget && t < pointTarget.until)) lookTo(0, -0.2, 1, t);   // Looking at your screen
     if (t - goalChanged > EYES_LAG) eyeGoal.copy(goal);
     if (ae && at > ae.from && at < ae.to) eyeGoal.set(ae.x, ae.y, 1);
     spring(head.x, goal.x, 4.5, d); spring(head.y, goal.y, 4.5, d);
@@ -408,6 +410,8 @@ export async function startAvatar(canvas, url,
       }
     }
 
+    if (pointTarget && t >= pointTarget.until) pointTarget = null;
+
     // Match VRM.update(d) without its direct springBoneManager.update(d): run fixed-substep springs via body.js,
     // settling silently from the first applied pose before the first rendered frame so hair never pops on load.
     vrm.humanoid.update();
@@ -469,7 +473,7 @@ export async function startAvatar(canvas, url,
           if (matches.length > 1 && match === lastOf.react) match = matches[(matches.indexOf(match) + 1) % matches.length];
           lastOf.react = match;
           // Replace any in-flight accent immediately so the reaction lands on the beat
-          if (accent) { accent.action.stop(); accent = null; }
+          if (accent) { if (accent.isPoint) pointTarget = null; accent.action.stop(); accent = null; }
           const action = mixer.clipAction(match);
           action.reset(); action.setLoop(T.LoopOnce, 1); action.clampWhenFinished = true; action.play();
           accent = { action, start: elapsed, end: elapsed + match.duration, clip: match, eyes: null, isReact: true };
@@ -481,6 +485,27 @@ export async function startAvatar(canvas, url,
     gazeTo(gx, gy) {
       if (gx === null || gx === undefined || gy === null || gy === undefined) { customGaze = null; return; }
       customGaze = { x: Math.max(-0.9, Math.min(0.9, Number(gx) || 0)), y: Math.max(-0.7, Math.min(0.7, Number(gy) || 0)) };
+    },
+    pointAt(dx, dy, dz = 0.75, holdS = null) {
+      if (dx === null || dx === undefined || dy === null || dy === undefined) {
+        pointTarget = null;
+        if (accent && accent.isPoint) accent.end = Math.min(accent.end, elapsed + 0.5);
+        return false;
+      }
+      const x = Math.max(-1, Math.min(1, Number(dx) || 0));
+      const y = Math.max(-1, Math.min(1, Number(dy) || 0));
+      if (!mixer || !has_("point")) return false;
+      const want = x > 0.05 ? "left" : (y < -0.15 || Math.abs(x) > 0.72) ? "side" : "right";
+      const match = library.point.find(c => c.name.toLowerCase().includes(want)) || library.point[0];
+      if (accent) { accent.action.stop(); accent = null; }
+      const action = mixer.clipAction(match);
+      action.reset(); action.setLoop(T.LoopOnce, 1); action.clampWhenFinished = true; action.play();
+      const dur = (holdS === null || holdS === undefined || Number.isNaN(Number(holdS)))
+        ? match.duration : Math.max(0.9, Number(holdS));
+      accent = { action, start: elapsed, end: elapsed + dur, clip: match, eyes: null, isReact: true, isPoint: true };
+      nextAccent = accent.end + 1.5;
+      pointTarget = { x, y, until: elapsed + dur };
+      return true;
     },
     pause(p) { paused = !!p; },
     get frames() { return frames; },   // Drawn so far (checking the fps cap and that it pauses)

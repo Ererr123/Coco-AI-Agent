@@ -368,6 +368,7 @@ window.coco = {
   mouthTrack(track) { if (avatar && avatar.mouthTrack) avatar.mouthTrack(track); },   // Stage 2: 60 Hz vowel track
   react(emotion) { if (avatar && avatar.react) avatar.react(emotion); },              // Stage 3: reaction clip + face
   gazeTo(gx, gy) { if (avatar && avatar.gazeTo) avatar.gazeTo(gx, gy); },             // Stage 4: mouse gaze override
+  pointAt(dx, dy, dz, holdS) { return !!(avatar && avatar.pointAt && avatar.pointAt(dx, dy, dz, holdS)); },   // Stage 5: pointing clip + gaze
   pause(p) { appPaused = !!p; placeAvatar(); },   // Minimized: the mascot draws her instead
   frames() { return avatar ? avatar.frames : 0; },
   show,                                           // Back from the mascot to a panel (Api.to_window)
