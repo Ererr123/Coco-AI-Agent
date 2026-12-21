@@ -68,13 +68,13 @@ const ARM_OUT = 5 * Math.PI / 180;
 // scaled to her height. VRM 0.x models face the other way (rotateVRM0), so their x and z flip.
 // upperBody: only her spine, head and arms. Every Mixamo clip stands in its own stance at its own height, so a
 // whole-body gesture blended over her idle slid her feet up to 35 cm and dropped her hips up to 6 cm as it came in.
-export async function loadMixamoClip(T, url, vrm, { upperBody = false } = {}) {
+export async function loadMixamoClip(T, url, vrm, { upperBody = false, inPlace = false } = {}) {
   const asset = await new T.FBXLoader().loadAsync(url);
-  return retargetMixamo(T, asset, vrm, decodeURIComponent(url.split("/").pop()), { upperBody });
+  return retargetMixamo(T, asset, vrm, decodeURIComponent(url.split("/").pop()), { upperBody, inPlace });
 }
 
 // asset: what FBXLoader made of a Mixamo file (its bones, and its clip in .animations)
-export function retargetMixamo(T, asset, vrm, name, { upperBody = false } = {}) {
+export function retargetMixamo(T, asset, vrm, name, { upperBody = false, inPlace = false } = {}) {
   const clip = T.AnimationClip.findByName(asset.animations, "mixamo.com") || asset.animations[0];
   if (!clip) throw new Error(`no animation in ${name}`);
   const restInverse = new T.Quaternion(), parentRest = new T.Quaternion(), q = new T.Quaternion(), v = new T.Vector3();
@@ -107,8 +107,12 @@ export function retargetMixamo(T, asset, vrm, name, { upperBody = false } = {}) 
       tracks.push(new T.QuaternionKeyframeTrack(`${node.name}.${property}`, track.times,
                                                 vrm0 ? values.map((x, i) => (i % 2 === 0 ? -x : x)) : values));
     } else if (upright && track instanceof T.VectorKeyframeTrack && RIG[rigName] === "hips" && property === "position") {
+      // Zero horizontal root motion (x, z) for inPlace clips (e.g. walk loops) while keeping vertical bob (y)
       tracks.push(new T.VectorKeyframeTrack(`${node.name}.${property}`, track.times,
-                                            track.values.map((x, i) => (vrm0 && i % 3 !== 1 ? -x : x) * scale)));
+                                            track.values.map((x, i) => {
+                                              if (inPlace && i % 3 !== 1) return 0;
+                                              return (vrm0 && i % 3 !== 1 ? -x : x) * scale;
+                                            })));
     }
   }
   splitTwist(T, vrm, tracks);
@@ -154,13 +158,13 @@ function splitTwist(T, vrm, tracks) {
 
 // Every clip in urls that has a role (of roles, if given), grouped by role. One that fails to load is skipped
 // (and logged), so a bad download never stops her drawing. upper: roles laid over another clip, loaded upper body only.
-export async function loadClips(T, urls, vrm, roles = null, upper = []) {
+export async function loadClips(T, urls, vrm, roles = null, upper = [], inPlace = []) {
   const byRole = {};
   await Promise.all((urls || []).map(async url => {
     const role = roleOf(url);
     if (!role || (roles && !roles.includes(role))) return;
     try {
-      const clip = await loadMixamoClip(T, url, vrm, { upperBody: upper.includes(role) });
+      const clip = await loadMixamoClip(T, url, vrm, { upperBody: upper.includes(role), inPlace: inPlace.includes(role) });
       (byRole[role] = byRole[role] || []).push(clip);
     } catch (e) { console.error("animation", url, e); }
   }));

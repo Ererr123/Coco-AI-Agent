@@ -779,11 +779,13 @@ class App:
         last_t = time.monotonic()
         last_pos = (None, None)
         last_gaze = (None, None)
+        last_motion = (None, None)
         while not self.core.stopping.is_set():
             if not getattr(self, "mascot_mode", False) or self.mascot is None:
                 last_t = time.monotonic()
                 hwnd = 0
                 last_pos = (None, None)
+                last_motion = (None, None)
                 time.sleep(0.25)
                 continue
             if not hwnd:
@@ -828,6 +830,11 @@ class App:
             if (dec.x, dec.y) != last_pos and dec.visible:
                 if mb.move_window(hwnd, dec.x, dec.y):
                     last_pos = (dec.x, dec.y)
+            motion = (dec.state, dec.facing)
+            if motion != last_motion:
+                last_motion = motion
+                wdir = dec.facing if dec.state == "walk" else None
+                self._js(self.mascot, f"coco.walk({json.dumps(wdir)})")
             if dec.gaze != last_gaze:
                 last_gaze = dec.gaze
                 self._js(self.mascot, f"coco.gazeTo({dec.gaze[0]}, {dec.gaze[1]})")

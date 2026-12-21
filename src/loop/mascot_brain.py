@@ -6,12 +6,16 @@ and return harmless defaults off Windows.
 """
 from __future__ import annotations
 
+import os
 import random
 import sys
 from dataclasses import dataclass
 
 AWAY_SECONDS = 5 * 60.0       # User idle >= 5 min: she gets comfortable
-BORED_SECONDS = 90.0          # Mascot standing still >= 90 s: bored or takes a short walk
+try:
+    BORED_SECONDS = max(1.0, float(os.environ.get("COCO_ROAM_S", "90.0")))
+except ValueError:
+    BORED_SECONDS = 90.0      # Mascot standing still >= 90 s: bored or takes a short walk
 BORED_HOLD_S = 8.0            # How long a bored state stays active instead of flashing one frame
 WALK_SPEED_PX_S = 95.0        # Matches her unhurried walk stride speed (no foot skating)
 MARGIN_PX = 24                # Stay this far from work-area edges

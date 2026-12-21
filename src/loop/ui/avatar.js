@@ -63,7 +63,7 @@ const ACCENT = { speaking: ["talk", [0.4, 1], [1.5, 3.5]],      // kind, first o
                  idle: ["fidget", [15, 30], [25, 50]] };
 const HOLD = new Set(["think"]);   // Stopped where her hand is nearest her face, and held: a beat too long
 const ACCENTS = Object.values(ACCENT).map(a => a[0]);
-const USED = [...new Set([...Object.values(BASE), ...ACCENTS, "react", "point", "sit"])];
+const USED = [...new Set([...Object.values(BASE), ...ACCENTS, "react", "point", "sit", "walk"])];
 const EYES_LAG = 0.22;   // Seconds after her head starts turning that her eyes follow
 // Stage 3 reactions (speech/emotion.py): temporary face override + matching upper-body react - *.fbx clip hints.
 const REACT_FACE = {
@@ -137,6 +137,7 @@ export async function startAvatar(canvas, url,
   const target = new T.Object3D();
   scene.add(target);
   if (vrm.lookAt) vrm.lookAt.target = target;
+  let camDist = 1, camCentre = headPos.y, camY = headPos.y, camXOff = 0;
   function frame() {
     const w = canvas.clientWidth || 300, h = canvas.clientHeight || 400;
     renderer.setSize(w, h, false);
@@ -146,7 +147,8 @@ export async function startAvatar(canvas, url,
     const tan = Math.tan(T.MathUtils.degToRad(camera.fov / 2));
     const halfWidth = view === "full" ? 0.3 : 0.24;   // Shoulders, with a little room
     const dist = Math.max(height / 2 / tan, halfWidth / (tan * camera.aspect)) * 1.04;
-    camera.position.set(-dist * 0.1, centre + 0.03 + dist * 0.06, dist);   // A little above her, off to her right
+    camDist = dist; camCentre = centre; camY = centre + 0.03 + dist * 0.06; camXOff = -dist * 0.1;
+    camera.position.set(camXOff, camY, dist);   // A little above her, off to her right
     camera.lookAt(0, centre, 0);
     camera.updateProjectionMatrix();
   }
@@ -154,7 +156,7 @@ export async function startAvatar(canvas, url,
   new ResizeObserver(frame).observe(canvas);
 
   // ---------- her clips ----------
-  const library = clips && clips.length ? await loadClips(T, clips, vrm, USED, [...ACCENTS, "react", "point"]) : {};   // Only kinds she plays now
+  const library = clips && clips.length ? await loadClips(T, clips, vrm, USED, [...ACCENTS, "react", "point"], ["walk"]) : {};   // Only kinds she plays now
   const has_ = role => !!(library[role] && library[role].length);
   // Clips only with an idle to stand in: every state falls back to it, so without one she'd stand in her rest pose
   // (a T-pose) or stay in a held thinking clip after she stopped thinking. Then she keeps the hand-made pose.
@@ -188,7 +190,16 @@ export async function startAvatar(canvas, url,
   // The base: clips crossfading by weight (fades), one at full weight once a fade is done
   const fades = new Map();   // action -> { w, to, rate }
   const base = { role: null, clip: null, action: null, until: 0 };
-  let sitting = false, sitClip = null;
+  let sitting = false, sitClip = null, walking = null;
+  const bodyYaw = sp();
+  function walkLoopClips() {
+    if (!has_("walk")) return [];
+    const loops = library.walk.filter(c => {
+      const n = c.name.toLowerCase();
+      return !n.includes("start") && !n.includes("stop") && !n.includes("turn") && !n.includes("cowgirl") && !n.includes("sexy");
+    });
+    return loops.length ? loops : library.walk;
+  }
   function playBase(role, t, fade, forcedClip = null) {
     const clip = forcedClip || pick(role), action = mixer.clipAction(clip);
     if (action !== base.action) {
@@ -275,9 +286,10 @@ export async function startAvatar(canvas, url,
     // The longer she's idle, the less she moves (down to about half)
     const energy = state === "idle" ? 1 - 0.5 * Math.min(1, (t - stateSince) / 90) : 1;
 
-    // Gaze: pointing target (Stage 5), mouse override (Stage 4 mascot), state goal, or idle picks its own.
+    // Gaze: pointing target (Stage 5), mouse override (Stage 4 mascot, skipped while walking), state goal, or idle picks its own.
     const g = GAZE[state], ae = state === "idle" && accent && accent.eyes, at = ae ? t - accent.start : 0;
-    if (pointTarget && t < pointTarget.until) lookTo(pointTarget.x * 0.75, pointTarget.y * 0.65, 1, t);
+    if (walking) lookTo(0, 0, 1, t);
+    else if (pointTarget && t < pointTarget.until) lookTo(pointTarget.x * 0.75, pointTarget.y * 0.65, 1, t);
     else if (customGaze && state !== "thinking" && state !== "tool") lookTo(customGaze.x, customGaze.y, 1, t);
     else if (g) lookTo(g.x, g.y, g.z, t);
     else if (ae) { lookTo(0, 0, 1, t); nextGlance = t + rand(1, 2.5); }   // The clip turns her head
@@ -290,14 +302,32 @@ export async function startAvatar(canvas, url,
     target.position.set(headPos.x + eyes.x.x, headPos.y + eyes.y.x, headPos.z + 1.2);
     spring(chestTurn, head.x.x * 0.35, 2.2, d);   // Shoulders follow the head, slower
 
+    // Orbit the camera instead of rotating vrm.scene.rotation.y so world-space spring-bone hair,
+    // front strands, ahoge and coat skirt never whip or fold on 90/180-degree turns.
+    // Right walk: camera orbits to -X (her right profile, nose points screen-right).
+    // Left walk:  camera orbits to +X (her left profile, nose points screen-left).
+    const targetCamYaw = walking === "right" ? -Math.PI * 0.5 : walking === "left" ? Math.PI * 0.5 : 0;
+    const cy = spring(bodyYaw, targetCamYaw, 4.0, d);
+    const ox = Math.abs(cy) < 0.01 ? camXOff : camXOff * Math.max(0, 1 - Math.abs(cy) / 0.5);
+    const r = Math.hypot(ox, camDist);
+    const baseAng = Math.atan2(ox, camDist);
+    camera.position.set(r * Math.sin(cy + baseAng), camY, r * Math.cos(cy + baseAng));
+    camera.lookAt(0, camCentre, 0);
+
     // Body: a clip when she has them, else the hand-made pose
     const breath = Math.sin(t * 1.6);
     const n = k => noise[k]((t + k * 17) * 0.23) * energy;   // Slow wandering, never on a cycle
     if (mixer) {
-      const want = sitting && has_("sit") && state !== "thinking" ? "sit" : has_(BASE[state]) ? BASE[state] : has_("idle") ? "idle" : null;
-      if (want && want !== base.role) playBase(want, t, HOLD.has(want) ? 0.9 : 0.7, want === "sit" ? sitClip : null);
-      else if (want && want === "sit" && sitClip && base.clip !== sitClip) playBase("sit", t, 0.8, sitClip);
-      else if (want && t > base.until && want !== "sit") playBase(want, t, 1.4);
+      const want = walking && has_("walk") ? "walk"
+        : sitting && has_("sit") && state !== "thinking" ? "sit"
+        : has_(BASE[state]) ? BASE[state]
+        : has_("idle") ? "idle" : null;
+      if (want && want !== base.role) {
+        const forced = want === "sit" ? sitClip
+          : want === "walk" ? (walkLoopClips()[0] || null) : null;
+        playBase(want, t, want === "walk" ? 0.35 : HOLD.has(want) ? 0.9 : 0.7, forced);
+      } else if (want && want === "sit" && sitClip && base.clip !== sitClip) playBase("sit", t, 0.8, sitClip);
+      else if (want && t > base.until && want !== "sit" && want !== "walk") playBase(want, t, 1.4);
       if (base.action && base.role === "idle") base.action.timeScale = 0.85 + 0.15 * energy;
       if (base.action && holdAt.has(base.clip) && base.action.time >= holdAt.get(base.clip)) base.action.paused = true;
       // A one-off move now and then (fidgets get rarer the longer she's idle)
@@ -521,10 +551,19 @@ export async function startAvatar(canvas, url,
       const match = (h && pool.find(c => c.name.toLowerCase().includes(h)))
         || pool.find(c => c.name.toLowerCase().includes("hands resting"))
         || pool[0];
-      sitting = true; sitClip = match;
+      walking = null; sitting = true; sitClip = match;
       return true;
     },
-    stand() { sitting = false; sitClip = null; },
+    stand() { sitting = false; sitClip = null; walking = null; },
+    walk(dir) {
+      if (dir === "left" || dir === "right") {
+        if (!mixer || !has_("walk")) return false;
+        sitting = false; sitClip = null; walking = dir;
+        return true;
+      }
+      walking = null;
+      return true;
+    },
     pause(p) { paused = !!p; },
     get frames() { return frames; },   // Drawn so far (checking the fps cap and that it pauses)
     get clips() { return Object.fromEntries(Object.entries(library).map(([r, l]) => [r, l.map(c => c.name)])); },

@@ -176,6 +176,7 @@
     pointAt(dx, dy, dz, holdS) { return !!(avatar && avatar.pointAt && avatar.pointAt(dx, dy, dz, holdS)); },
     sit(hint) { return !!(avatar && avatar.sit && avatar.sit(hint)); },
     stand() { if (avatar && avatar.stand) avatar.stand(); },
+    walk(dir) { return !!(avatar && avatar.walk && avatar.walk(dir)); },
     pause(p) { if (avatar) avatar.pause(p); },
     frames() { return avatar ? avatar.frames : 0; },
   };

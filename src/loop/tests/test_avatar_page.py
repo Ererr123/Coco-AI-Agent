@@ -410,7 +410,7 @@ class Avatar(unittest.TestCase):
         }""")
         self.assertEqual(sorted(got["clips"]["idle"]), ["idle - one.fbx", "idle - two.fbx"])
         self.assertEqual(got["clips"]["think"], ["Thinking.fbx"])
-        self.assertNotIn("walk", got["clips"])                   ## Not loaded until a stage uses it
+        self.assertIn("walk", got["clips"])                      ## Stage 4 roaming loads walk clips now
         self.assertEqual(got["idle"]["role"], "idle")
         self.assertEqual(got["thinking"]["role"], "think")
         self.assertTrue(got["thinking"]["held"])                 ## Stopped and held, not played through
