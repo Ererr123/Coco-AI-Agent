@@ -190,8 +190,23 @@ export async function startAvatar(canvas, url,
   // The base: clips crossfading by weight (fades), one at full weight once a fade is done
   const fades = new Map();   // action -> { w, to, rate }
   const base = { role: null, clip: null, action: null, until: 0 };
-  let sitting = false, sitClip = null, walking = null;
+  let sitting = false, sitClip = null, walking = null, walkCamTarget = 0;
   const bodyYaw = sp();
+  const WALK_YAWS = {
+    front: 0, down: 0,
+    back: Math.PI, up: Math.PI,
+    left: Math.PI * 0.5,
+    right: -Math.PI * 0.5,
+    "front-left": Math.PI * 0.25, "down-left": Math.PI * 0.25,
+    "front-right": -Math.PI * 0.25, "down-right": -Math.PI * 0.25,
+    "back-left": Math.PI * 0.75, "up-left": Math.PI * 0.75,
+    "back-right": -Math.PI * 0.75, "up-right": -Math.PI * 0.75,
+  };
+  function shortestYaw(from, to) {
+    let diff = (to - from + Math.PI) % (2 * Math.PI);
+    if (diff < 0) diff += 2 * Math.PI;
+    return from + diff - Math.PI;
+  }
   function walkLoopClips() {
     if (!has_("walk")) return [];
     const loops = library.walk.filter(c => {
@@ -303,12 +318,11 @@ export async function startAvatar(canvas, url,
     spring(chestTurn, head.x.x * 0.35, 2.2, d);   // Shoulders follow the head, slower
 
     // Orbit the camera instead of rotating vrm.scene.rotation.y so world-space spring-bone hair,
-    // front strands, ahoge and coat skirt never whip or fold on 90/180-degree turns.
-    // Right walk: camera orbits to -X (her right profile, nose points screen-right).
-    // Left walk:  camera orbits to +X (her left profile, nose points screen-left).
-    const targetCamYaw = walking === "right" ? -Math.PI * 0.5 : walking === "left" ? Math.PI * 0.5 : 0;
+    // front strands, ahoge and coat skirt never whip or fold on turns (supports full 360° omni-directional walk).
+    const targetCamYaw = walking ? shortestYaw(bodyYaw.x, walkCamTarget) : shortestYaw(bodyYaw.x, 0);
     const cy = spring(bodyYaw, targetCamYaw, 4.0, d);
-    const ox = Math.abs(cy) < 0.01 ? camXOff : camXOff * Math.max(0, 1 - Math.abs(cy) / 0.5);
+    const wrap = Math.abs(Math.atan2(Math.sin(cy), Math.cos(cy)));
+    const ox = wrap < 0.01 ? camXOff : camXOff * Math.max(0, 1 - wrap / 0.5);
     const r = Math.hypot(ox, camDist);
     const baseAng = Math.atan2(ox, camDist);
     camera.position.set(r * Math.sin(cy + baseAng), camY, r * Math.cos(cy + baseAng));
@@ -556,12 +570,21 @@ export async function startAvatar(canvas, url,
     },
     stand() { sitting = false; sitClip = null; walking = null; },
     walk(dir) {
-      if (dir === "left" || dir === "right") {
+      if (dir && typeof dir === "string" && dir in WALK_YAWS) {
         if (!mixer || !has_("walk")) return false;
-        sitting = false; sitClip = null; walking = dir;
+        sitting = false; sitClip = null; walking = dir; walkCamTarget = WALK_YAWS[dir];
         return true;
       }
-      walking = null;
+      walking = null; walkCamTarget = 0;
+      return true;
+    },
+    walkVec(vx, vy) {
+      const x = Number(vx) || 0, y = Number(vy) || 0;
+      if (Math.hypot(x, y) < 0.05) { walking = null; walkCamTarget = 0; return true; }
+      if (!mixer || !has_("walk")) return false;
+      // +x = screen-right (-pi/2), -x = screen-left (+pi/2), +y = toward viewer (0), -y = away (pi)
+      sitting = false; sitClip = null; walking = "vec";
+      walkCamTarget = Math.atan2(-x, y);
       return true;
     },
     pause(p) { paused = !!p; },

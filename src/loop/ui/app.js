@@ -371,7 +371,8 @@ window.coco = {
   pointAt(dx, dy, dz, holdS) { return !!(avatar && avatar.pointAt && avatar.pointAt(dx, dy, dz, holdS)); },   // Stage 5: pointing clip + gaze
   sit(hint) { return !!(avatar && avatar.sit && avatar.sit(hint)); },                                          // Stage 6: seated idle
   stand() { if (avatar && avatar.stand) avatar.stand(); },
-  walk(dir) { return !!(avatar && avatar.walk && avatar.walk(dir)); },                                        // Stage 4: walk left/right/null
+  walk(dir) { return !!(avatar && avatar.walk && avatar.walk(dir)); },                                        // Stage 4: 360° walk direction/null
+  walkVec(vx, vy) { return !!(avatar && avatar.walkVec && avatar.walkVec(vx, vy)); },
   pause(p) { appPaused = !!p; placeAvatar(); },   // Minimized: the mascot draws her instead
   frames() { return avatar ? avatar.frames : 0; },
   show,                                           // Back from the mascot to a panel (Api.to_window)

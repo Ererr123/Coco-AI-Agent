@@ -177,6 +177,7 @@
     sit(hint) { return !!(avatar && avatar.sit && avatar.sit(hint)); },
     stand() { if (avatar && avatar.stand) avatar.stand(); },
     walk(dir) { return !!(avatar && avatar.walk && avatar.walk(dir)); },
+    walkVec(vx, vy) { return !!(avatar && avatar.walkVec && avatar.walkVec(vx, vy)); },
     pause(p) { if (avatar) avatar.pause(p); },
     frames() { return avatar ? avatar.frames : 0; },
   };
