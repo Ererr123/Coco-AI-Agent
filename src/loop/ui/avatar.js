@@ -191,6 +191,7 @@ export async function startAvatar(canvas, url,
   const fades = new Map();   // action -> { w, to, rate }
   const base = { role: null, clip: null, action: null, until: 0 };
   let sitting = false, sitClip = null, walking = null, walkCamTarget = 0;
+  let walkPhase = null, walkPhaseUntil = 0, walkClip = null;   // start | loop | turn-left | turn-right | stop | null
   const bodyYaw = sp();
   const WALK_YAWS = {
     front: 0, down: 0,
@@ -215,11 +216,47 @@ export async function startAvatar(canvas, url,
     });
     return loops.length ? loops : library.walk;
   }
-  function playBase(role, t, fade, forcedClip = null) {
+  function walkTransClip(kind) {
+    if (!has_("walk")) return null;
+    const key = kind === "start" ? "start walking"
+      : kind === "stop" ? "stop walking"
+      : kind === "turn-left" ? "turn left"
+      : kind === "turn-right" ? "turn right" : null;
+    if (!key) return null;
+    return library.walk.find(c => c.name.toLowerCase().includes(key)) || null;
+  }
+  function beginWalk(dir, yaw) {
+    const wasWalking = !!walking;
+    const prevYaw = walkCamTarget;
+    sitting = false; sitClip = null; walking = dir; walkCamTarget = yaw;
+    if (!wasWalking) {
+      const startClip = walkTransClip("start");
+      if (startClip) { walkPhase = "start"; walkClip = startClip; walkPhaseUntil = elapsed + Math.min(startClip.duration, 1.1); return; }
+      walkPhase = "loop"; walkClip = walkLoopClips()[0] || null; walkPhaseUntil = Infinity;
+      return;
+    }
+    const delta = shortestYaw(prevYaw, yaw) - prevYaw;
+    if (Math.abs(delta) > Math.PI * 0.35) {
+      const tKind = delta > 0 ? "turn-left" : "turn-right";
+      const tClip = walkTransClip(tKind);
+      if (tClip) { walkPhase = tKind; walkClip = tClip; walkPhaseUntil = elapsed + Math.min(tClip.duration, 0.75); return; }
+    }
+    if (walkPhase === "stop" || !walkPhase) {
+      walkPhase = "loop"; walkClip = walkLoopClips()[0] || null; walkPhaseUntil = Infinity;
+    }
+  }
+  function endWalk() {
+    if (!walking) { walkCamTarget = 0; return; }
+    walking = null; walkCamTarget = 0;
+    const stopClip = walkTransClip("stop");
+    if (stopClip) { walkPhase = "stop"; walkClip = stopClip; walkPhaseUntil = elapsed + Math.min(stopClip.duration, 1.0); }
+    else { walkPhase = null; walkClip = null; walkPhaseUntil = 0; }
+  }
+  function playBase(role, t, fade, forcedClip = null, once = false) {
     const clip = forcedClip || pick(role), action = mixer.clipAction(clip);
     if (action !== base.action) {
       action.reset();
-      action.setLoop(HOLD.has(role) ? T.LoopOnce : T.LoopRepeat, Infinity);
+      action.setLoop(HOLD.has(role) || once ? T.LoopOnce : T.LoopRepeat, Infinity);
       action.clampWhenFinished = true;
       action.play();
       for (const f of fades.values()) Object.assign(f, { to: 0, rate: 1 / fade });
@@ -332,18 +369,26 @@ export async function startAvatar(canvas, url,
     const breath = Math.sin(t * 1.6);
     const n = k => noise[k]((t + k * 17) * 0.23) * energy;   // Slow wandering, never on a cycle
     if (mixer) {
-      const want = walking && has_("walk") ? "walk"
+      // Advance walk transition phases (start / turn -> loop, stop -> idle)
+      if (walkPhase && walkPhase !== "loop" && t >= walkPhaseUntil) {
+        if (walkPhase === "stop" || !walking) { walkPhase = null; walkClip = null; walkPhaseUntil = 0; }
+        else { walkPhase = "loop"; walkClip = walkLoopClips()[0] || null; walkPhaseUntil = Infinity; }
+      }
+      const want = walkPhase && has_("walk") ? "walk"
         : sitting && has_("sit") && state !== "thinking" ? "sit"
         : has_(BASE[state]) ? BASE[state]
         : has_("idle") ? "idle" : null;
+      const isTrans = want === "walk" && walkPhase !== "loop";
       if (want && want !== base.role) {
         const forced = want === "sit" ? sitClip
-          : want === "walk" ? (walkLoopClips()[0] || null) : null;
-        playBase(want, t, want === "walk" ? 0.35 : HOLD.has(want) ? 0.9 : 0.7, forced);
+          : want === "walk" ? (walkClip || walkLoopClips()[0] || null) : null;
+        playBase(want, t, want === "walk" ? 0.28 : HOLD.has(want) ? 0.9 : 0.7, forced, isTrans);
+      } else if (want === "walk" && walkClip && base.clip !== walkClip) {
+        playBase("walk", t, 0.25, walkClip, isTrans);
       } else if (want && want === "sit" && sitClip && base.clip !== sitClip) playBase("sit", t, 0.8, sitClip);
       else if (want && t > base.until && want !== "sit" && want !== "walk") playBase(want, t, 1.4);
       if (base.action && base.role === "idle") base.action.timeScale = 0.85 + 0.15 * energy;
-      else if (base.action && base.role === "walk") base.action.timeScale = 0.65;
+      else if (base.action && base.role === "walk") base.action.timeScale = walkPhase === "loop" ? 0.65 : 1.0;
       else if (base.action) base.action.timeScale = 1;
       if (base.action && holdAt.has(base.clip) && base.action.time >= holdAt.get(base.clip)) base.action.paused = true;
       // A one-off move now and then (fidgets get rarer the longer she's idle)
@@ -567,26 +612,25 @@ export async function startAvatar(canvas, url,
       const match = (h && pool.find(c => c.name.toLowerCase().includes(h)))
         || pool.find(c => c.name.toLowerCase().includes("hands resting"))
         || pool[0];
-      walking = null; sitting = true; sitClip = match;
+      walking = null; walkPhase = null; walkClip = null; sitting = true; sitClip = match;
       return true;
     },
-    stand() { sitting = false; sitClip = null; walking = null; },
+    stand() { sitting = false; sitClip = null; endWalk(); },
     walk(dir) {
       if (dir && typeof dir === "string" && dir in WALK_YAWS) {
         if (!mixer || !has_("walk")) return false;
-        sitting = false; sitClip = null; walking = dir; walkCamTarget = WALK_YAWS[dir];
+        beginWalk(dir, WALK_YAWS[dir]);
         return true;
       }
-      walking = null; walkCamTarget = 0;
+      endWalk();
       return true;
     },
     walkVec(vx, vy) {
       const x = Number(vx) || 0, y = Number(vy) || 0;
-      if (Math.hypot(x, y) < 0.05) { walking = null; walkCamTarget = 0; return true; }
+      if (Math.hypot(x, y) < 0.05) { endWalk(); return true; }
       if (!mixer || !has_("walk")) return false;
       // +x = screen-right (-pi/2), -x = screen-left (+pi/2), +y = toward viewer (0), -y = away (pi)
-      sitting = false; sitClip = null; walking = "vec";
-      walkCamTarget = Math.atan2(-x, y);
+      beginWalk("vec", Math.atan2(-x, y));
       return true;
     },
     pause(p) { paused = !!p; },
