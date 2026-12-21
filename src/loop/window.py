@@ -780,12 +780,16 @@ class App:
         last_pos = (None, None)
         last_gaze = (None, None)
         last_motion = (None, None)
+        last_visible = True
+        last_state = "idle"
         while not self.core.stopping.is_set():
             if not getattr(self, "mascot_mode", False) or self.mascot is None:
                 last_t = time.monotonic()
                 hwnd = 0
                 last_pos = (None, None)
                 last_motion = (None, None)
+                last_visible = True
+                last_state = "idle"
                 time.sleep(0.25)
                 continue
             if not hwnd:
@@ -823,10 +827,20 @@ class App:
                 mouse_y=my,
                 idle_s=mb.get_idle_seconds(),
                 dragging=external_move,
+                fullscreen=mb.is_foreground_fullscreen(hwnd),
                 window_x=window_x,
                 now=now,
             )
             dec = brain.step(obs, dt)
+            if dec.visible != last_visible:
+                last_visible = dec.visible
+                try:
+                    if dec.visible:
+                        self.mascot.show()
+                    else:
+                        self.mascot.hide()
+                except Exception:
+                    pass
             if (dec.x, dec.y) != last_pos and dec.visible:
                 if mb.move_window(hwnd, dec.x, dec.y):
                     last_pos = (dec.x, dec.y)
@@ -835,10 +849,67 @@ class App:
                 last_motion = motion
                 wdir = dec.facing if dec.state == "walk" else None
                 self._js(self.mascot, f"coco.walk({json.dumps(wdir)})")
-            if dec.gaze != last_gaze:
+            if dec.state != last_state:
+                prev_state = last_state
+                last_state = dec.state
+                if dec.state == "away":
+                    self._js(self.mascot, 'coco.sit("hands resting")')
+                elif prev_state == "away":
+                    self._js(self.mascot, "coco.stand()")
+                if dec.state == "bored":
+                    self._js(self.mascot, 'coco.react("dismissive")')
+            if dec.gaze != last_gaze and dec.visible:
                 last_gaze = dec.gaze
                 self._js(self.mascot, f"coco.gazeTo({dec.gaze[0]}, {dec.gaze[1]})")
             time.sleep(0.08)
+
+    def point_at_screen(self, target_x: int, target_y: int) -> bool:
+        """Aim Coco's pointing clip and gaze toward a screen pixel coordinate in mascot mode."""
+        if not getattr(self, "mascot_mode", False) or self.mascot is None:
+            return False
+        import mascot_brain as mb
+        import screen_point as sp
+        try:
+            hwnd = int(self.mascot.native.Handle.ToInt64())
+        except Exception:
+            return False
+        rect = mb.get_window_rect(hwnd)
+        if not rect:
+            return False
+        work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
+        mw, mh = self._mascot_size
+        dx, dy, dz = sp.aim_vector_from_screen(
+            target_x, target_y, rect[0], rect[1], mw, mh, work_w, work_h
+        )
+        self._js(self.mascot, f"coco.pointAt({dx}, {dy}, {dz})")
+        return True
+
+    def perch_on_window(self, seat_offset_px: int = 120) -> bool:
+        """Sit Coco on the frontmost suitable window title bar, or the taskbar edge."""
+        if not getattr(self, "mascot_mode", False) or self.mascot is None:
+            return False
+        import mascot_brain as mb
+        import window_edges as we
+        try:
+            hwnd = int(self.mascot.native.Handle.ToInt64())
+        except Exception:
+            return False
+        work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
+        mw, mh = self._mascot_size
+        wins = we.enumerate_windows_win32(exclude_hwnd=hwnd)
+        spots = we.find_sit_surfaces(
+            wins, work_left=work_left, work_top=work_top, work_w=work_w, work_h=work_h,
+            mascot_w=mw, mascot_h=mh, seat_offset_px=seat_offset_px,
+        )
+        surface = spots[0] if spots else we.taskbar_ledge(work_left=work_left, work_top=work_top, work_w=work_w, work_h=work_h)
+        px, py = we.pick_perch_spot(
+            surface, work_left=work_left, work_top=work_top, work_w=work_w,
+            mascot_w=mw, mascot_h=mh, seat_offset_px=seat_offset_px,
+        )
+        if mb.move_window(hwnd, px, py):
+            self._js(self.mascot, 'coco.sit("hands resting")')
+            return True
+        return False
 
     def _js(self, w, call: str) -> None:
         if w is not None and w.events.loaded.is_set():

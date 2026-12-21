@@ -343,6 +343,8 @@ export async function startAvatar(canvas, url,
       } else if (want && want === "sit" && sitClip && base.clip !== sitClip) playBase("sit", t, 0.8, sitClip);
       else if (want && t > base.until && want !== "sit" && want !== "walk") playBase(want, t, 1.4);
       if (base.action && base.role === "idle") base.action.timeScale = 0.85 + 0.15 * energy;
+      else if (base.action && base.role === "walk") base.action.timeScale = 0.65;
+      else if (base.action) base.action.timeScale = 1;
       if (base.action && holdAt.has(base.clip) && base.action.time >= holdAt.get(base.clip)) base.action.paused = true;
       // A one-off move now and then (fidgets get rarer the longer she's idle)
       const spec = accentFor(state, detail);

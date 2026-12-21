@@ -77,6 +77,8 @@ class MascotBrainTests(unittest.TestCase):
         self.assertGreater(wa[2], 0)
         self.assertGreater(wa[3], 0)
         self.assertIsNone(mb.get_window_rect(0))
+        self.assertIsInstance(mb.is_foreground_fullscreen(0), bool)
+        self.assertGreater(mb.WALK_SPEED_PX_S, 150.0)
 
 
 if __name__ == "__main__":

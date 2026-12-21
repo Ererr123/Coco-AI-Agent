@@ -17,7 +17,10 @@ try:
 except ValueError:
     BORED_SECONDS = 90.0      # Mascot standing still >= 90 s: bored or takes a short walk
 BORED_HOLD_S = 8.0            # How long a bored state stays active instead of flashing one frame
-WALK_SPEED_PX_S = 95.0        # Matches her unhurried walk stride speed (no foot skating)
+# Composed Walk stride: 0.61 m/step * 1.67 steps/s = 1.02 m/s.
+# At timeScale=0.65 (~0.66 m/s) in a 260x580 mascot (~323 px/m), ~214 px/s matches feet to desktop motion.
+WALK_TIME_SCALE = 0.65
+WALK_SPEED_PX_S = 214.0
 MARGIN_PX = 24                # Stay this far from work-area edges
 MASCOT_WIDTH = 340
 MASCOT_HEIGHT = 480
@@ -213,6 +216,10 @@ if sys.platform == "win32":
     _user32.SetWindowPos.restype = wintypes.BOOL
     _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
     _user32.GetWindowRect.restype = wintypes.BOOL
+    _user32.GetForegroundWindow.argtypes = []
+    _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetClassNameW.restype = ctypes.c_int
     _user32.MonitorFromWindow.argtypes = [wintypes.HWND, ctypes.c_uint32]
     _user32.MonitorFromWindow.restype = wintypes.HMONITOR
     _user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
@@ -258,6 +265,38 @@ def get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     except Exception:
         pass
     return None
+
+
+def is_foreground_fullscreen(exclude_hwnd: int = 0) -> bool:
+    """Return True if a non-desktop foreground window covers its entire monitor."""
+    if not _user32:
+        return False
+    try:
+        fg = _user32.GetForegroundWindow()
+        if not fg or (exclude_hwnd and int(fg) == exclude_hwnd):
+            return False
+        cls_buf = ctypes.create_unicode_buffer(64)
+        if _user32.GetClassNameW(fg, cls_buf, 64):
+            if cls_buf.value in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
+                return False
+        r = _RECT()
+        if not _user32.GetWindowRect(fg, ctypes.byref(r)):
+            return False
+        MONITOR_DEFAULTTONEAREST = 2
+        hmon = _user32.MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)
+        if not hmon:
+            return False
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not _user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return False
+        m = mi.rcMonitor
+        return (
+            r.left <= m.left and r.top <= m.top
+            and r.right >= m.right and r.bottom >= m.bottom
+        )
+    except Exception:
+        return False
 
 
 def get_cursor_pos() -> tuple[int, int]:
