@@ -63,7 +63,7 @@ const ACCENT = { speaking: ["talk", [0.4, 1], [1.5, 3.5]],      // kind, first o
                  idle: ["fidget", [15, 30], [25, 50]] };
 const HOLD = new Set(["think"]);   // Stopped where her hand is nearest her face, and held: a beat too long
 const ACCENTS = Object.values(ACCENT).map(a => a[0]);
-const USED = [...new Set([...Object.values(BASE), ...ACCENTS, "react", "point"])];
+const USED = [...new Set([...Object.values(BASE), ...ACCENTS, "react", "point", "sit"])];
 const EYES_LAG = 0.22;   // Seconds after her head starts turning that her eyes follow
 // Stage 3 reactions (speech/emotion.py): temporary face override + matching upper-body react - *.fbx clip hints.
 const REACT_FACE = {
@@ -188,8 +188,9 @@ export async function startAvatar(canvas, url,
   // The base: clips crossfading by weight (fades), one at full weight once a fade is done
   const fades = new Map();   // action -> { w, to, rate }
   const base = { role: null, clip: null, action: null, until: 0 };
-  function playBase(role, t, fade) {
-    const clip = pick(role), action = mixer.clipAction(clip);
+  let sitting = false, sitClip = null;
+  function playBase(role, t, fade, forcedClip = null) {
+    const clip = forcedClip || pick(role), action = mixer.clipAction(clip);
     if (action !== base.action) {
       action.reset();
       action.setLoop(HOLD.has(role) ? T.LoopOnce : T.LoopRepeat, Infinity);
@@ -293,9 +294,10 @@ export async function startAvatar(canvas, url,
     const breath = Math.sin(t * 1.6);
     const n = k => noise[k]((t + k * 17) * 0.23) * energy;   // Slow wandering, never on a cycle
     if (mixer) {
-      const want = has_(BASE[state]) ? BASE[state] : has_("idle") ? "idle" : null;
-      if (want && want !== base.role) playBase(want, t, HOLD.has(want) ? 0.9 : 0.7);
-      else if (want && t > base.until) playBase(want, t, 1.4);
+      const want = sitting && has_("sit") && state !== "thinking" ? "sit" : has_(BASE[state]) ? BASE[state] : has_("idle") ? "idle" : null;
+      if (want && want !== base.role) playBase(want, t, HOLD.has(want) ? 0.9 : 0.7, want === "sit" ? sitClip : null);
+      else if (want && want === "sit" && sitClip && base.clip !== sitClip) playBase("sit", t, 0.8, sitClip);
+      else if (want && t > base.until && want !== "sit") playBase(want, t, 1.4);
       if (base.action && base.role === "idle") base.action.timeScale = 0.85 + 0.15 * energy;
       if (base.action && holdAt.has(base.clip) && base.action.time >= holdAt.get(base.clip)) base.action.paused = true;
       // A one-off move now and then (fidgets get rarer the longer she's idle)
@@ -507,6 +509,22 @@ export async function startAvatar(canvas, url,
       pointTarget = { x, y, until: elapsed + dur };
       return true;
     },
+    sit(hint = null) {
+      if (!mixer || !has_("sit")) return false;
+      // Exclude one-shot stand/sit transitions from looping seated idles
+      const loops = library.sit.filter(c => {
+        const n = c.name.toLowerCase();
+        return !n.includes("to standing") && !n.includes("to sitting");
+      });
+      const pool = loops.length ? loops : library.sit;
+      const h = hint ? String(hint).toLowerCase() : "";
+      const match = (h && pool.find(c => c.name.toLowerCase().includes(h)))
+        || pool.find(c => c.name.toLowerCase().includes("hands resting"))
+        || pool[0];
+      sitting = true; sitClip = match;
+      return true;
+    },
+    stand() { sitting = false; sitClip = null; },
     pause(p) { paused = !!p; },
     get frames() { return frames; },   // Drawn so far (checking the fps cap and that it pauses)
     get clips() { return Object.fromEntries(Object.entries(library).map(([r, l]) => [r, l.map(c => c.name)])); },
