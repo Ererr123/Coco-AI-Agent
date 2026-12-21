@@ -18,8 +18,8 @@ N_MELS = 24
 N_MFCC = 12
 VOWELS = ("aa", "ih", "ou", "ee", "oh")
 
-# Female adult formant centres (F1, F2, F3 in Hz) and bandwidths (Hz) used for default vowel profiles.
-# These work out of the box on both Pocket and Kokoro voices; calibrate_profiles() can refine them from WAVs.
+## Adult female formants: (F1, F2, F3) centres and bandwidths in Hz, for the default vowel profiles.
+## Good enough for both Pocket and Kokoro voices; calibrate_profiles() refines them from real clips.
 FORMANTS = {
     "aa": ((850.0, 1220.0, 2800.0), (90.0, 110.0, 150.0)),
     "ih": ((310.0, 2790.0, 3310.0), (60.0, 120.0, 170.0)),
@@ -54,7 +54,7 @@ def _mel_filterbank(sample_rate: int, n_fft: int = N_FFT, n_mels: int = N_MELS) 
     fb = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float64)
     for m in range(1, n_mels + 1):
         left, center, right = bins[m - 1], bins[m], bins[m + 1]
-        if center <= left:
+        if center <= left:   ## Low sample rates squeeze bands into one bin: keep every filter non-empty
             center = min(left + 1, n_fft // 2)
         if right <= center:
             right = min(center + 1, n_fft // 2)
@@ -73,7 +73,7 @@ def _dct_matrix(n_mfcc: int = N_MFCC, n_mels: int = N_MELS) -> np.ndarray:
     if key in _DCT_CACHE:
         return _DCT_CACHE[key]
     n = np.arange(n_mels, dtype=np.float64)
-    k = np.arange(1, n_mfcc + 1, dtype=np.float64)[:, None]  # skip c0 (overall energy)
+    k = np.arange(1, n_mfcc + 1, dtype=np.float64)[:, None]   ## Skips c0 (loudness), so vowels match at any volume
     mat = np.cos(np.pi * k * (n + 0.5) / n_mels) * np.sqrt(2.0 / n_mels)
     _DCT_CACHE[key] = mat
     return mat
@@ -84,13 +84,13 @@ def synth_vowel(vowel: str, duration: float = 0.25, sample_rate: int = 24000, f0
     freqs, bws = FORMANTS[vowel]
     n = max(1, int(round(duration * sample_rate)))
     t = np.arange(n, dtype=np.float64) / sample_rate
-    # Soft sawtooth-like glottal pulse train filtered by 3 formant resonators in the frequency domain
+    ## Sawtooth glottal source shaped by three formant resonances in the frequency domain
     phase = (f0 * t) % 1.0
     source = 2.0 * phase - 1.0
     spec = np.fft.rfft(source)
     hz = np.fft.rfftfreq(n, d=1.0 / sample_rate)
     env = np.zeros_like(hz)
-    for fc, bw in zip(freqs, bws):
+    for fc, bw in zip(freqs, bws, strict=True):
         env += 1.0 / (1.0 + ((hz - fc) / (bw * 0.5)) ** 2)
     wave = np.fft.irfft(spec * env, n=n)
     peak = float(np.max(np.abs(wave)))
@@ -110,7 +110,11 @@ def _frame_mfcc(frame: np.ndarray, fb: np.ndarray, dct: np.ndarray) -> np.ndarra
     mel_e = np.maximum(fb @ spec, 1e-10)
     vec = dct @ np.log(mel_e)
     norm = float(np.linalg.norm(vec))
-    return vec / norm if norm > 1e-9 else np.zeros_like(vec)
+    return vec / norm if norm > 1e-9 else np.zeros_like(vec)   ## Unit length: a dot product with a profile is cosine similarity
+
+
+def _win_len(sample_rate: int) -> int:
+    return max(16, int(round(sample_rate * WIN_MS / 1000.0)))
 
 
 def _to_mono(audio: np.ndarray) -> np.ndarray:
@@ -128,12 +132,11 @@ def default_profiles(sample_rate: int = 24000) -> dict[str, np.ndarray]:
         return _DEFAULT_PROFILES[sample_rate]
     fb = _mel_filterbank(sample_rate)
     dct = _dct_matrix()
-    win = np.hanning(max(16, int(round(sample_rate * WIN_MS / 1000.0))))
+    win = np.hanning(_win_len(sample_rate))
+    step = max(1, sample_rate // FPS)
     profiles: dict[str, np.ndarray] = {}
     for v in VOWELS:
         sig = _to_mono(synth_vowel(v, duration=0.25, sample_rate=sample_rate))
-        # Average normalized MFCC across middle steady frames
-        step = max(1, sample_rate // FPS)
         vecs = []
         for start in range(0, max(1, len(sig) - len(win)), step):
             seg = sig[start : start + len(win)] * win
@@ -154,7 +157,7 @@ def calibrate_profiles(samples_by_vowel: dict[str, np.ndarray], sample_rate: int
     base = dict(default_profiles(sample_rate))
     fb = _mel_filterbank(sample_rate)
     dct = _dct_matrix()
-    win_len = max(16, int(round(sample_rate * WIN_MS / 1000.0)))
+    win_len = _win_len(sample_rate)
     win = np.hanning(win_len)
     step = max(1, sample_rate // FPS)
     for v in VOWELS:
@@ -203,13 +206,13 @@ def analyze(
     if sig.size == 0 or sample_rate <= 0 or fps <= 0:
         return {"fps": fps, "frames": [], "open": [], "stress": []}
 
-    win_len = max(16, int(round(sample_rate * WIN_MS / 1000.0)))
+    win_len = _win_len(sample_rate)
     hop = max(1, int(round(sample_rate / fps)))
     win = np.hanning(win_len)
     fb = _mel_filterbank(sample_rate)
     dct = _dct_matrix()
     profs = profiles if profiles is not None else default_profiles(sample_rate)
-    prof_mat = np.stack([profs[v] for v in VOWELS], axis=0)  # (5, N_MFCC)
+    prof_mat = np.stack([profs[v] for v in VOWELS], axis=0)   ## (5, N_MFCC)
 
     n_frames = max(1, int(np.ceil(sig.size / hop)))
     raw_open = np.zeros(n_frames, dtype=np.float64)
@@ -226,19 +229,18 @@ def analyze(
             seg = pad
         rms = float(np.sqrt(np.mean(seg ** 2)))
         if rms <= silence_rms:
-            raw_open[idx] = 0.0
-            continue
-        # Softly compress loudness so normal speech opens the jaw cleanly without unhinging
+            continue   ## Silent: mouth shut, no vowel
+        ## Capped below 1 so loud speech never unhinges the jaw
         raw_open[idx] = min(0.92, max(0.0, (rms - silence_rms) * 9.5))
         mfcc = _frame_mfcc(seg * win, fb, dct)
         sims = prof_mat @ mfcc
-        logits = (sims - float(np.max(sims))) * temperature
+        logits = (sims - float(np.max(sims))) * temperature   ## Softmax over vowels; max subtracted so exp can't overflow
         exps = np.exp(logits)
         denom = float(exps.sum())
         if denom > 1e-12:
             weights[idx] = exps / denom
 
-    # Fast attack, slower release on the jaw openness envelope
+    ## Jaw opens fast and closes slower, like a real one
     open_env = np.zeros(n_frames, dtype=np.float64)
     cur = 0.0
     attack, release = 0.68, 0.48
@@ -246,9 +248,9 @@ def analyze(
         target = raw_open[i]
         k = attack if target > cur else release
         cur += (target - cur) * k
-        open_env[i] = 0.0 if target == 0.0 and cur < 0.03 else cur
+        open_env[i] = 0.0 if target == 0.0 and cur < 0.03 else cur   ## Snap shut instead of a long tail
 
-    # Coarticulation: light 3-frame smoothing over vowel shapes, then gate by jaw openness
+    ## Coarticulation: neighbouring vowels blend over 3 frames, then the jaw envelope scales them
     if n_frames >= 3:
         kernel = np.array([0.2, 0.6, 0.2], dtype=np.float64)
         for v_i in range(len(VOWELS)):

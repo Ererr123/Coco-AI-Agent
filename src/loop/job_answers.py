@@ -23,54 +23,54 @@ ANSWERS = jf.DATA / "answers.md"   ## "question => answer" lines you gave once; 
 ## Checkboxes you tick to agree, certify or acknowledge: always yours to tick, and never remembered,
 ## even after you ticked one once (each is a statement about that application)
 ATTESTATION = re.compile(r"\b(acknowledg|certif|attest|agree|consent|i have read|i understand|accurate|true and complete|lie detector"
-                         r"|privacy (policy|notice)|terms)\w*", re.I)
-## The statements you allowed with `attest_standard: yes` (2026-12-16): the application is accurate, you've read the
+                         r"|privacy (policy|notice)|terms)\w*", re.IGNORECASE)
+## The statements you allowed with `attest_standard: yes`: the application is accurate, you've read the
 ## privacy policy / notice / terms. Anything else that asks you to agree (a background or drug check, arbitration,
 ## a non-compete, texts or calls, a signature) stays yours.
 STANDARD_ATTEST = re.compile(r"accurate|true(,)? (and|&) (complete|correct)|truthful|certif\w* .*(information|answers|application)"
                              r"|privacy (policy|notice|statement)|data (privacy|protection|processing)|terms (of|and)|"
                              r"^i acknowledge$|^acknowledge(d)?$|have read and (understand|agree|acknowledge)"
-                             r"|lie detector test", re.I)   ## The Massachusetts notice the law requires on every form
+                             r"|lie detector test", re.IGNORECASE)   ## The Massachusetts notice the law requires on every form
 NOT_STANDARD = re.compile(r"background|drug|arbitrat|non.?compet|non.?solicit|text messag|\bsms\b|phone call|marketing"
                           r"|signature|\be-?sign|electronic(ally)? sign|sign (here|below)|type your (full )?name|relocat|employee of|felony|convict"
                           r"|promotional|jury|waiv\w*|confidential|\bnda\b|non.?disclosure"
-                          r"|criminal|arrest|misdemeanor|offen[cs]e|pled guilty|plead guilty", re.I)
+                          r"|criminal|arrest|misdemeanor|offen[cs]e|pled guilty|plead guilty", re.IGNORECASE)
 ## A field that asks for your signature (also "type your full name to/as ..."): never typed for you, never remembered
 SIGNATURE = re.compile(r"signature|\be[- ]?sign\w*|electronic(ally)? sign\w*|\bsign (here|below)\b"
                        r"|type (in )?your (full |legal )*name (to|as)\b|\bsign (your )?(full |legal )*name\b"
-                       r"|type (in )?your (full |legal )*name (below|here)\b", re.I)
+                       r"|type (in )?your (full |legal )*name (below|here)\b", re.IGNORECASE)
 ## Questions about a criminal record: the server keeps these away from Claude (the rules never answer them)
-CRIMINAL = re.compile(r"felon|convict|criminal|arrest|misdemeanor|offen[cs]e|pled guilty|plead guilty", re.I)
+CRIMINAL = re.compile(r"felon|convict|criminal|arrest|misdemeanor|offen[cs]e|pled guilty|plead guilty", re.IGNORECASE)
 ## "not", "never", "no longer", "isn't": a question that flips the meaning of the standing yes/no answers
-NEGATION = re.compile(r"\b(not|never|no longer)\b|n['\u2019]t\b", re.I)
+NEGATION = re.compile(r"\b(not|never|no longer)\b|n['\u2019]t\b", re.IGNORECASE)
 ## Countries other than the US: a work-authorization answer in the profile is about the US only
 OTHER_COUNTRY = re.compile(r"\b(canada|canadian|mexico|mexican|uk|u k|united kingdom|britain|england|scotland|ireland|europe|european|eu|"
                            r"germany|france|spain|italy|netherlands|poland|india|china|japan|korea|singapore|australia|new zealand|"
                            r"brazil|argentina|colombia|israel|uae|emirates|philippines|pakistan|nigeria|south africa|switzerland|"
-                           r"sweden|norway|denmark|portugal|romania|ukraine|turkey|vietnam|taiwan|hong kong)\b", re.I)
-## Consent to a background or drug check: ticked when you allow it with `consent_background_check: yes` (2026-12-16),
+                           r"sweden|norway|denmark|portugal|romania|ukraine|turkey|vietnam|taiwan|hong kong)\b", re.IGNORECASE)
+## Consent to a background or drug check: ticked when you allow it with `consent_background_check: yes`,
 ## but only if the box agrees to nothing else on the NOT_STANDARD list (arbitration, texts, a signature...)
-BACKGROUND_CONSENT = re.compile(r"background (check|screen\w*|investigation|report)|drug (test\w*|screen\w*)|consumer report", re.I)
-AGREE = re.compile(r"^(yes|i agree|agree|i acknowledge|acknowledge(d)?|i accept|accept|i certify|i do|i have read)\b", re.I)
+BACKGROUND_CONSENT = re.compile(r"background (check|screen\w*|investigation|report)|drug (test\w*|screen\w*)|consumer report", re.IGNORECASE)
+AGREE = re.compile(r"^(yes|i agree|agree|i acknowledge|acknowledge(d)?|i accept|accept|i certify|i do|i have read)\b", re.IGNORECASE)
 ## Questions that want a few sentences, not a fact: drafted from your resume if you allow it (job_writer.py)
 WRITTEN = re.compile(r"\bwhy\b|tell us|describe|explain|share (a|an|about|with)|what (excites|interests|draws|attracts|motivates)"
-                     r"|cover letter|project you|proud of|example of|walk us through|in (a few|\d+) (sentences|words)", re.I)
+                     r"|cover letter|project you|proud of|example of|walk us through|in (a few|\d+) (sentences|words)", re.IGNORECASE)
 DECLINE = re.compile(r"decline|don.?t wish|do not wish|prefer not|not to (self[- ]?)?identify|choose not|rather not"
-                     r"|not to answer|not specified", re.I)
+                     r"|not to answer|not specified", re.IGNORECASE)
 YES, NO = "Yes", "No"
 ## Questions about you that use agreement words ("Are you subject to a non-compete agreement?", "I'd like to receive
 ## texts"): asked before the statements, so they get your standing answer instead of "yours to tick"
 OPT_IN = re.compile(r"\b(receive|get|sign up for|subscribe to|opt.?in to)\b.*\b(text|sms|updates|newsletter|marketing"
-                    r"|promotional|news|job alerts|communications|emails?)\b|\bopt.?in\b", re.I)
+                    r"|promotional|news|job alerts|communications|emails?)\b|\bopt.?in\b", re.IGNORECASE)
 AGREEMENT = re.compile(r"non.?compet|non.?solicit|restrictive covenant|(subject to|bound by|party to|have) (any |an? )?"
-                       r"(existing |current |prior )?(\w+ )?(agreement|contract|obligation)s?\b.*(employer|compan|prohibit|restrict|limit)", re.I)
-APPLIED_BEFORE = re.compile(r"\b(have you|did you)\b.*\b(applied|submitted an application)\b|previously applied|prior application", re.I)
-QUESTION = re.compile(r"^\s*(are|do|did|have|has|were|is|will|would you)\b|\?\s*\*?\s*$", re.I)
+                       r"(existing |current |prior )?(\w+ )?(agreement|contract|obligation)s?\b.*(employer|compan|prohibit|restrict|limit)", re.IGNORECASE)
+APPLIED_BEFORE = re.compile(r"\b(have you|did you)\b.*\b(applied|submitted an application)\b|previously applied|prior application", re.IGNORECASE)
+QUESTION = re.compile(r"^\s*(are|do|did|have|has|were|is|will|would you)\b|\?\s*\*?\s*$", re.IGNORECASE)
 
 
 def norm(label: str) -> str:
     """A question's wording without the decoration forms add: asterisks, "(required)", spacing, case."""
-    label = re.sub(r"[*✱]|\(required\)|\(optional\)", " ", label or "", flags=re.I)
+    label = re.sub(r"[*✱]|\(required\)|\(optional\)", " ", label or "", flags=re.IGNORECASE)
     return re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()
 
 
@@ -181,7 +181,7 @@ RULES = [
     (r"^(?!.*\b(obtain|get|willing|able|eligible|ability|apply|undergo|qualify)\b)(?:.*\b(hold|possess|active|current|currently)\b.*clearance"
      r"|.*clearance.*\b(active|current)\b|.*\bhave (a|an|any) (\w+ ){0,2}clearance)",
      lambda p, c: NO if (known(p, "security_clearance") or "").lower() in ("none", "no") else None),
-    ## Standing answers you gave on 2026-12-16 (profile.md). Before the history rules: "related to ... a current
+    ## Standing answers from profile.md. Before the history rules: "related to ... a current
     ## employee" mentions employees too
     (r"\brelat(ed|ive|ives)\b.*\b(employ|work|staff)|close (personal )?relationship|family member\w* .*(employ|work)",
      lambda p, c: yes_no(known(p, "related_to_employee"))),
@@ -274,7 +274,7 @@ def pick_option(answer: str, options: list[str]) -> str | None:
                 return o
         met = []   ## Several "N+" the number satisfies: the highest one is the closest fit
         for o in options:
-            m = re.search(r"(\d+(?:\.\d+)?)\s*\+|(?:above|over|at least)\s*(\d+(?:\.\d+)?)", o, re.I)
+            m = re.search(r"(\d+(?:\.\d+)?)\s*\+|(?:above|over|at least)\s*(\d+(?:\.\d+)?)", o, re.IGNORECASE)
             if m and x >= float(m.group(1) or m.group(2)):
                 met.append((float(m.group(1) or m.group(2)), o))
         if met:
@@ -296,7 +296,7 @@ def answer_field(field: dict, profile: dict, saved: dict, description: str = "")
     q = norm(label)
     out = {"key": key, "value": None, "why": ""}
     if kind == "file":
-        ## A required upload that isn't another kind of file is the resume ("or drag and drop here", seen on a real form)
+        ## A required upload that isn't another kind of file is the resume ("or drag and drop here")
         other = re.search(r"cover|letter|transcript|portfolio|writing|sample|reference|certificat|photo", q)
         if re.search(r"resume|\bcv\b|curriculum", q) or (field.get("required") and not other):
             out.update(value="resume", why="your resume for this job")
@@ -415,10 +415,10 @@ def agree_option(options: list[str], kind: str, label: str) -> str | None:
     """How to say "I agree" to a statement: a lone checkbox is ticked (its own label), a choice picks the agreeing
     option ("Yes", "I acknowledge"), never one that says no."""
     if kind == "checkbox" and len(options) == 1:
-        return None if re.search(r"\b(not|don.?t|disagree|decline|refuse)\b", options[0], re.I) else options[0]
+        return None if re.search(r"\b(not|don.?t|disagree|decline|refuse)\b", options[0], re.IGNORECASE) else options[0]
     if kind == "combobox" and not options:   ## Its choices load as you type: "Yes" is typed and picked if it's there
         return YES
-    hits = [o for o in options if AGREE.search(o.strip()) and not re.search(r"\b(not|don.?t|disagree|decline)\b", o, re.I)]
+    hits = [o for o in options if AGREE.search(o.strip()) and not re.search(r"\b(not|don.?t|disagree|decline)\b", o, re.IGNORECASE)]
     return hits[0] if len(hits) == 1 else None
 
 

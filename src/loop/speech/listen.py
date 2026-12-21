@@ -196,6 +196,7 @@ class Mic:
 
     def _open(self) -> None:
         import sounddevice as sd
+
         from .speaker import device_label, find_device, is_default
         try:
             dev = find_device(self.device, "input")

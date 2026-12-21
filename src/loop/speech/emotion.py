@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-# Patterns checked in priority order; kept conservative to avoid false positives on ordinary sentences.
+## First match wins, so order is priority. Kept narrow: a false reaction is worse than a neutral one.
 _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("greet", re.compile(
         r"^\s*(?:hey|hi|hello|yo|sup|good\s+(?:morning|evening|afternoon)|welcome\s+back)"
@@ -24,18 +24,19 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("relieved", re.compile(
         r"\b(?:phew|thank\s+god|all\s+set|fixed\s+it|that\s+worked|crisis\s+averted)\b", re.I)),
 )
+_CURIOUS_START = re.compile(r"^(?:wait|huh|why|how|what\s+if)\b", re.I)
 
 
 def classify(text: str | None) -> str:
     """Return a reaction emotion tag for one sentence of speech or a user message."""
     if not text or not isinstance(text, str):
         return "neutral"
-    cleaned = text.replace("\u2019", "'").strip()
+    cleaned = text.replace("\u2019", "'").strip()   ## Curly apostrophe, so "don't" patterns match model output
     if not cleaned:
         return "neutral"
     for emotion, pattern in _RULES:
         if pattern.search(cleaned):
             return emotion
-    if cleaned.endswith("?") or re.match(r"^(?:wait|huh|why|how|what\s+if)\b", cleaned, re.I):
+    if cleaned.endswith("?") or _CURIOUS_START.match(cleaned):
         return "curious"
     return "neutral"

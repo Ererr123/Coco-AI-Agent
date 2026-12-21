@@ -24,9 +24,9 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
-import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -43,16 +43,16 @@ MAX_LINES = 300   ## Added plus removed lines in the change
 
 ## The reasons that look like her bug (content.js's stuck() reasons). Not "submit wasn't confirmed": it may have gone
 ## through, and trying the job again could send it twice
-FIXABLE = re.compile(r"still empty after filling|couldn.t fill answers|couldn.t find the submit", re.I)
+FIXABLE = re.compile(r"still empty after filling|couldn.t fill answers|couldn.t find the submit", re.IGNORECASE)
 EDITABLE = ("src/loop/extension/content.js", "src/loop/job_answers.py", "src/loop/tests/")
 ## In an added line, anything that reaches outside the page or the answer rules
 RISKY = re.compile(r"\bimport\b|\brequire\s*\(|__import__|\bsubprocess\b|\bsocket\b|\burllib\b|\brequests\b|\bhttpx?\b"
                    r"|\beval\s*\(|\bexec\s*\(|\bcompile\s*\(|\bopen\s*\(|\bos\.|\bsys\.|\bshutil\b|\bpathlib\b|\bPath\s*\("
                    r"|\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bFunction\s*\("
                    r"|https?://|\bchrome\.|\bbrowser\.|document\.cookie|localStorage|sessionStorage|indexedDB"
-                   r"|postMessage|window\.open|\bnavigator\.|\.src\s*=|\bsetAttribute\s*\(\s*['\"](src|href|action)", re.I)
+                   r"|postMessage|window\.open|\bnavigator\.|\.src\s*=|\bsetAttribute\s*\(\s*['\"](src|href|action)", re.IGNORECASE)
 ## Profile keys whose values never go to Claude: they're blanked wherever they show up in the snapshot
-PRIVATE = re.compile(r"name|pronoun|address|zip|email|phone|city|state|linkedin|github|website|gender|race|veteran|disab", re.I)
+PRIVATE = re.compile(r"name|pronoun|address|zip|email|phone|city|state|linkedin|github|website|gender|race|veteran|disab", re.IGNORECASE)
 
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["fixed", "diagnosis", "change"],
           "properties": {"fixed": {"type": "boolean", "description": "true only if you changed the code to fix it"},
@@ -79,7 +79,7 @@ false and say what you found.
 
 
 def _git(*args, cwd: Path, text=True, input=None, check=True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=text, input=input, **job_writer.NO_WINDOW,
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=text, input=input, check=False, **job_writer.NO_WINDOW,
                        **({"encoding": "utf-8", "errors": "replace"} if text else {}))
     if check and r.returncode:
         raise RuntimeError(f"git {args[0]}: {(r.stderr or b'').strip() if text else r.stderr.decode(errors='replace').strip()}")
@@ -129,7 +129,7 @@ def redact(snapshot, profile: dict):
     def clean(x):
         if isinstance(x, str):
             for v in private:
-                x = re.sub(re.escape(v), "[yours]", x, flags=re.I)
+                x = re.sub(re.escape(v), "[yours]", x, flags=re.IGNORECASE)
             return x
         if isinstance(x, list):
             return [clean(v) for v in x]

@@ -15,9 +15,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import job_apply_server as srv  # noqa: E402
-import job_finder as jf  # noqa: E402
-import job_tracker  # noqa: E402
+import job_apply_server as srv
+import job_finder as jf
+import job_tracker
 
 
 def matches(row: dict, company: str, title: str) -> bool:
@@ -28,12 +28,6 @@ def matches(row: dict, company: str, title: str) -> bool:
 def build_server(data: Path, open_url=webbrowser.open) -> MCPServer:
     server = MCPServer("coco-jobs", version="1.0.0", log_level="WARNING")
     desk = srv.Desk(data)
-
-    def when(r: dict) -> datetime | None:
-        try:
-            return datetime.fromisoformat(r["time"])
-        except (KeyError, ValueError, TypeError):
-            return None
 
     def queue() -> list[dict]:
         try:
@@ -74,9 +68,9 @@ def build_server(data: Path, open_url=webbrowser.open) -> MCPServer:
             raise ToolError("Which company? Say the company name so it can be recorded.")
         hits = [r for r in queue() if r["status"] != "applied" and matches(r, company, title)]
         if not hits:
-            desk_row = {"url": f"manual:{company}:{title}", "title": f"{title} at {company}".strip()}
-            desk.submitted(desk_row["url"], desk_row["title"], [])
-            return f"Logged: {desk_row['title']} (it wasn't on her job list, so it's recorded by name only)."
+            label = f"{title} at {company}".strip()
+            desk.submitted(f"manual:{company}:{title}", label, [])
+            return f"Logged: {label} (it wasn't on her job list, so it's recorded by name only)."
         if len(hits) > 1:
             return ("More than one job matches; ask which one: "
                     + "; ".join(f"{r['title']} at {r['company']}" for r in hits[:8]))

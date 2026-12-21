@@ -25,7 +25,6 @@ import re
 import sys
 import time
 import urllib.request
-from pathlib import Path
 from urllib.parse import urlparse
 
 import job_finder as jf
@@ -196,8 +195,8 @@ SCHEMA = {"type": "object", "properties": {
 ## something else ("Software Support Analyst")
 DEV_TITLE = re.compile(r"\b(software (engineer|developer|development engineer)|developer|programmer|full[- ]?stack"
                        r"|back[- ]?end|front[- ]?end|data engineer|(ml|ai|machine learning|computer vision) engineer"
-                       r"|sde|swe)\b", re.I)
-NOT_DEV_TITLE = re.compile(r"\b(analyst|support|technician|specialist|tester|sales|consultant|recruiter)\b", re.I)
+                       r"|sde|swe)\b", re.IGNORECASE)
+NOT_DEV_TITLE = re.compile(r"\b(analyst|support|technician|specialist|tester|sales|consultant|recruiter)\b", re.IGNORECASE)
 
 
 def coding_share(rating: dict, title: str = "") -> str:
@@ -263,7 +262,7 @@ def decide(rating: dict, profile: dict, locations: str = "") -> tuple[str, str]:
     if clearance == "active clearance required" and profile.get("security_clearance", "").strip().lower() in ("", "none", "no", jf.UNANSWERED.lower()):
         return "skipped", f"needs an active clearance. {gist}"
     only_for = (rating.get("only_for") or "").strip().rstrip(".")
-    if only_for and rating.get("candidate_eligible") == "no":   ## Ratings saved before 2026-12-17 have neither
+    if only_for and rating.get("candidate_eligible") == "no":   ## Older saved ratings have neither
         return "skipped", f"only for {only_for}. {gist}"
     min_fit = int(profile.get("min_fit") or 7)
     weighted = jf.weighted_fit({"fit": rating["fit"], "locations": locations}, profile)

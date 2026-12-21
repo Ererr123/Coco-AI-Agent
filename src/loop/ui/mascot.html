@@ -169,19 +169,19 @@
         }
       }
     },
-    mouth(v) { if (avatar) avatar.mouth(v); },
-    mouthTrack(track) { if (avatar && avatar.mouthTrack) avatar.mouthTrack(track); },
-    react(emotion) { if (avatar && avatar.react) avatar.react(emotion); },
-    gazeTo(gx, gy) { if (avatar && avatar.gazeTo) avatar.gazeTo(gx, gy); },
-    pointAt(dx, dy, dz, holdS) { return !!(avatar && avatar.pointAt && avatar.pointAt(dx, dy, dz, holdS)); },
-    sit(hint) { return !!(avatar && avatar.sit && avatar.sit(hint)); },
-    stand() { if (avatar && avatar.stand) avatar.stand(); },
-    walk(dir) { return !!(avatar && avatar.walk && avatar.walk(dir)); },
-    walkVec(vx, vy) { return !!(avatar && avatar.walkVec && avatar.walkVec(vx, vy)); },
-    pause(p) { if (avatar) avatar.pause(p); },
+    mouth(v) { avatar?.mouth(v); },
+    mouthTrack(track) { avatar?.mouthTrack?.(track); },
+    react(emotion) { avatar?.react?.(emotion); },
+    gazeTo(gx, gy) { avatar?.gazeTo?.(gx, gy); },
+    pointAt(dx, dy, dz, holdS) { return !!avatar?.pointAt?.(dx, dy, dz, holdS); },
+    sit(hint) { return !!avatar?.sit?.(hint); },
+    stand() { avatar?.stand?.(); },
+    walk(dir) { return !!avatar?.walk?.(dir); },
+    walkVec(vx, vy) { return !!avatar?.walkVec?.(vx, vy); },
+    pause(p) { avatar?.pause(p); },
     frames() { return avatar ? avatar.frames : 0; },
   };
-  // Her 3D model, whole figure, at a lower frame rate than the window (avatar.js); else the placeholder
+  // Whole figure at 20 fps, drawn at 2x and scaled down; keepFrame so reshape() can read her pixels
   window.addEventListener("pywebviewready", async () => {
     let clips = [];
     try {
@@ -199,8 +199,8 @@
       document.getElementById("placeholder").hidden = true;
     } catch (e) { console.error(e); }
   });
-  // The window is cut to her shape (window.py, set_shape): her outline traced from what's drawn, the toolbar pill,
-  // and the speech bubble while it shows. Outside that the desktop shows through and takes the clicks.
+  // Window shape (window.py set_shape): her traced outline, the toolbar pill, and the bubble while shown.
+  // Outside it the desktop shows through and gets the clicks.
   const CELL = 1, trace = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   let lastShape = "";
   function outline(el, rects) {   // Rows of drawn pixels, CELL px high
@@ -214,7 +214,7 @@
     for (let y = 0; y < h; y++) {
       let x0 = -1;
       for (let x = 0; x <= w; x++) {
-        const on = x < w && a[(y * w + x) * 4 + 3] > 96;
+        const on = x < w && a[(y * w + x) * 4 + 3] > 96;   // Alpha cutoff: faint antialiased edges fall outside
         if (on && x0 < 0) x0 = x;
         else if (!on && x0 >= 0) { rects.push([r.left + x0 * CELL, r.top + y * CELL, (x - x0) * CELL, CELL]); x0 = -1; }
       }
@@ -223,7 +223,7 @@
   function round(el, rects, corner) {   // A rounded box as rows: corner radius, default a circle
     const r = el.getBoundingClientRect(), rad = Math.min(corner ?? Infinity, r.width / 2, r.height / 2);
     for (let y = 0; y < r.height; y += CELL) {
-      const dy = Math.max(0, Math.max(rad - y, y + CELL - (r.height - rad))), inset = rad - Math.sqrt(Math.max(0, rad * rad - dy * dy));
+      const dy = Math.max(0, rad - y, y + CELL - (r.height - rad)), inset = rad - Math.sqrt(Math.max(0, rad * rad - dy * dy));
       rects.push([r.left + inset, r.top + y, r.width - 2 * inset, CELL]);
     }
   }
@@ -233,10 +233,10 @@
     outline(canvas.hidden ? document.getElementById("placeholder") : canvas, rects);
     round(toolbar, rects);
     if (speech.classList.contains("shown")) round(speech, rects, 18);
-    const d = devicePixelRatio || 1;
+    const d = devicePixelRatio || 1;   // CSS px -> physical px, which the Win32 region uses
     const px = rects.map(([x, y, w, h]) => [Math.floor(x * d), Math.floor(y * d), Math.ceil(w * d), Math.ceil(h * d)]);
     const key = JSON.stringify(px);
-    if (px.length && key !== lastShape) { lastShape = key; api().mascot_shape(px); }
+    if (px.length && key !== lastShape) { lastShape = key; api().mascot_shape(px); }   // Only when it changed
   }
   setInterval(reshape, 250);
   figure.onclick = () => api().to_window();

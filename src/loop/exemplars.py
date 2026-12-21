@@ -15,8 +15,9 @@ from pathlib import Path
 
 BANK = Path(__file__).parent / "coco_examples.md"
 WORD = re.compile(r"[a-z0-9][a-z0-9'’]*")
-STOP = set("a an the and or but of in on at to for with is are was it its it's this that i you he she her his my "
-           "your me we they them be do did not no so just than then too what who".split())
+STOP = {"a", "an", "the", "and", "or", "but", "of", "in", "on", "at", "to", "for", "with", "is", "are", "was", "it",
+        "its", "it's", "this", "that", "i", "you", "he", "she", "her", "his", "my", "your", "me", "we", "they",
+        "them", "be", "do", "did", "not", "no", "so", "just", "than", "then", "too", "what", "who"}
 
 
 def words(text: str) -> list[str]:
@@ -27,7 +28,7 @@ def load(path: Path = BANK, only_ok: bool = False) -> list[dict]:
     if not path.exists():
         return []
     entries = []
-    for block in re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.M)[1:]:
+    for block in re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.MULTILINE)[1:]:
         lines = block.strip().splitlines()
         e = {"id": lines[0].strip()}
         for line in lines[1:]:
@@ -58,7 +59,7 @@ def check(entries: list[dict]) -> list[str]:
             if g in seen and seen[g] != e["id"]:
                 problems.append(f"'{g}' in {seen[g]} and {e['id']}")
             seen.setdefault(g, e["id"])
-    ## A 3-word phrase in 3+ replies is a pattern the model will pick up as a tic
+    ## A 3-word phrase in 3+ replies becomes a tic
     df = Counter()
     for e in entries:
         w = words(e["coco"])
@@ -94,7 +95,7 @@ def pick(entries: list[dict], user_text: str, tags: list[str], k: int = 3, recen
     scored = [(len(want & set(e["tags"])) * 10 + lex + rng.random() * 0.8, e) for lex, e in zip(lexical, pool)]
     scored.sort(key=lambda x: -x[0])
     chosen, kinds = [], Counter()
-    for score, e in scored:
+    for _, e in scored:
         kind = tuple(sorted(e["tags"]))
         if kinds[kind] >= 2:
             continue
@@ -110,27 +111,27 @@ def pick(entries: list[dict], user_text: str, tags: list[str], k: int = 3, recen
 ## words, the tool that just ran. No model call.
 
 PIC_KIND = [   ## First match wins: (tags, pattern over the picture description)
-    (["picture", "minor"], re.compile(r"may be under 18|might be under 18|under 18", re.I)),
+    (["picture", "minor"], re.compile(r"may be under 18|might be under 18|under 18", re.IGNORECASE)),
     ## "button" alone caught every button-up shirt
     (["picture", "screenshot"], re.compile(r"\b(?:error|dialog|spreadsheet|chart|code|terminal|button(?![- ]?(?:up|down))|"
-                                           r"menu|website|web page|browser|document)\b", re.I)),
-    (["picture", "nude", "lewd"], re.compile(r"\b(?:nude|naked|topless|unclothed|bare (?:breasts|chest))\b", re.I)),
-    (["picture", "clothes"], re.compile(r"\bmannequins?\b", re.I)),   ## Before hot: a corset on a dummy isn't a person
+                                           r"menu|website|web page|browser|document)\b", re.IGNORECASE)),
+    (["picture", "nude", "lewd"], re.compile(r"\b(?:nude|naked|topless|unclothed|bare (?:breasts|chest))\b", re.IGNORECASE)),
+    (["picture", "clothes"], re.compile(r"\bmannequins?\b", re.IGNORECASE)),   ## Before hot: a corset on a dummy isn't a person
     (["picture", "hot"], re.compile(r"\b(?:bikini|swimsuit|swimwear|bathing suit|lingerie|bra|corset|underwear|"
-                                    r"garters?|one-piece|pin-up|thong)\b", re.I)),
+                                    r"garters?|one-piece|pin-up|thong)\b", re.IGNORECASE)),
     (["picture", "fashion", "woman"], re.compile(r"\b(?:woman|women|she|her|female|person|people)\b.*\b(?:runway|"
                                                  r"catwalk|gown|blazer|coat|jacket|suit|boots|heels|beret|fashion)\b",
-                                                 re.I | re.S)),
-    (["picture", "flirty", "woman"], re.compile(r"\b(?:woman|women|she|her|girl|female)\b", re.I)),
-    (["picture", "man"], re.compile(r"\b(?:man|men|he|his|male)\b", re.I)),
-    (["picture", "pet"], re.compile(r"\b(?:cat|dog|kitten|puppy)\b", re.I)),
-    (["picture", "food", "coffee"], re.compile(r"\b(?:coffee|espresso|latte|cappuccino|cup|food|dish|cake|drink)\b", re.I)),
+                                                 re.IGNORECASE | re.DOTALL)),
+    (["picture", "flirty", "woman"], re.compile(r"\b(?:woman|women|she|her|girl|female)\b", re.IGNORECASE)),
+    (["picture", "man"], re.compile(r"\b(?:man|men|he|his|male)\b", re.IGNORECASE)),
+    (["picture", "pet"], re.compile(r"\b(?:cat|dog|kitten|puppy)\b", re.IGNORECASE)),
+    (["picture", "food", "coffee"], re.compile(r"\b(?:coffee|espresso|latte|cappuccino|cup|food|dish|cake|drink)\b", re.IGNORECASE)),
     (["picture", "view"], re.compile(r"\b(?:landscape|skyline|mountains?|beach|sea|lake|desert|dunes?|sunset|city|"
-                                     r"aurora|ocean|village|sky|river|forest)\b", re.I)),
+                                     r"aurora|ocean|village|sky|river|forest)\b", re.IGNORECASE)),
     ## Someone described without a gender ("a person", "the boxer"); after views, where people are just scenery
-    (["picture", "flirty", "person"], re.compile(r"\b(?:person|people|they|their|boxer|runners?|athletes?|model)\b", re.I)),
+    (["picture", "flirty", "person"], re.compile(r"\b(?:person|people|they|their|boxer|runners?|athletes?|model)\b", re.IGNORECASE)),
 ]
-NEGATED = re.compile(r"[^.\n]*\b(?:no one|nobody|none|not|no|neither|nor|without)\b[^.\n]*[.\n]?", re.I)
+NEGATED = re.compile(r"[^.\n]*\b(?:no one|nobody|none|not|no|neither|nor|without)\b[^.\n]*[.\n]?", re.IGNORECASE)
 PIC_NOTE = {   ## "Coco", not "her": with "whether she's into her" she wrote "She's into her"
     "minor": "Someone in the picture may be under 18: one flat line, Coco's not commenting on a kid. Nothing else.",
     "screenshot": "A screenshot: answer what the user asked about it, personality light.",
@@ -151,20 +152,20 @@ PIC_NOTE = {   ## "Coco", not "her": with "whether she's into her" she wrote "Sh
 }
 CHAT_KIND = [   ## First match wins: care always first
     (["care", "danger"], re.compile(r"\b(?:kill (?:myself|me)|suicid\w*|end(?:ing)? it|don'?t want to (?:be alive|live)|"
-                                    r"hurt(?:ing)? myself|want to die|point of anything)\b", re.I)),
+                                    r"hurt(?:ing)? myself|want to die|point of anything)\b", re.IGNORECASE)),
     (["care", "hurting"], re.compile(r"\b(?:bad day|sad|depress\w*|lonely|fired|died|passed away|broke up|stressed|"
-                                     r"anxious|crying|nobody likes|can'?t cope)\b", re.I)),
+                                     r"anxious|crying|nobody likes|can'?t cope)\b", re.IGNORECASE)),
     ## Asked about herself, she gave a full self-description but never her name (with banter examples)
     (["chat", "self"], re.compile(r"\b(?:about yourself|who are you|what(?:'s| is) your (?:name|deal|story)|"
-                                  r"introduce yourself|what are you)\b", re.I)),
-    (["chat", "dating"], re.compile(r"\b(?:date|dating|girlfriend|boyfriend|ex|texted?|flirt\w*|crush)\b", re.I)),
+                                  r"introduce yourself|what are you)\b", re.IGNORECASE)),
+    (["chat", "dating"], re.compile(r"\b(?:date|dating|girlfriend|boyfriend|ex|texted?|flirt\w*|crush)\b", re.IGNORECASE)),
     (["chat", "women"], re.compile(r"\b(?:women|woman|girls?|actress|lesbian|sex|blondes?|brunettes?|redheads?|"
-                                   r"your type|hottest)\b", re.I)),
+                                   r"your type|hottest)\b", re.IGNORECASE)),
     (["chat", "fashion"], re.compile(r"\b(?:wear|wearing|outfit|suit|dress|shoes|jacket|coat|fashion|style|pants|"
-                                     r"jeans|sunglasses|crocs|t-shirt|shirt)\b", re.I)),
-    (["chat", "coffee"], re.compile(r"\b(?:coffee|espresso|latte|decaf|caffeine)\b", re.I)),
-    (["chat", "banter", "insult"], re.compile(r"\b(?:useless|stupid|shut up|hate you|dumb|annoying)\b", re.I)),
-    (["chat", "banter", "compliment"], re.compile(r"\b(?:helpful|best|love you|great job|thank)\w*", re.I)),
+                                     r"jeans|sunglasses|crocs|t-shirt|shirt)\b", re.IGNORECASE)),
+    (["chat", "coffee"], re.compile(r"\b(?:coffee|espresso|latte|decaf|caffeine)\b", re.IGNORECASE)),
+    (["chat", "banter", "insult"], re.compile(r"\b(?:useless|stupid|shut up|hate you|dumb|annoying)\b", re.IGNORECASE)),
+    (["chat", "banter", "compliment"], re.compile(r"\b(?:helpful|best|love you|great job|thank)\w*", re.IGNORECASE)),
 ]
 ## Not left to which examples get picked: once (of 3) she said "you're not alone, what's been heavy?" and no more
 DANGER_NOTE = ("The user may be in danger. Drop the act completely: take it seriously, ask if they're safe right "
@@ -197,7 +198,7 @@ def situation(history: list[dict]) -> tuple[list[str], str | None]:
             if pattern.search(picture if tags[1] == "minor" else cleaned):
                 return tags, PIC_NOTE[tags[1]]
         return ["picture", "thing"], PIC_NOTE["thing"]
-    ## A tool that ran this turn (after the last real user message)?
+    ## Walk back to the last real user message; a task tool called after it makes this a task turn
     for m in reversed(history):
         if m.get("role") == "user" and not (m.get("content") or "").startswith("(Note from the app"):
             user_text = m.get("content") or ""
@@ -216,7 +217,7 @@ def situation(history: list[dict]) -> tuple[list[str], str | None]:
 
 
 NEEDS_TOOL = re.compile(r"\b(?:screen|pic|pics|picture|photo|image|look at|check (?:this|it) out|window|remember|"
-                        r"forget|note|notes|list|file|files|add|remove|delete|save|todo|what time|today'?s date)\b", re.I)
+                        r"forget|note|notes|list|file|files|add|remove|delete|save|todo|what time|today'?s date)\b", re.IGNORECASE)
 
 
 def needs_tool_first(history: list[dict]) -> bool:
@@ -237,17 +238,16 @@ def style_parts(history: list[dict], entries: list[dict], k: int = 3,
     """(examples, situation note or None), or None when this reply gets no examples. Never kept in history.
 
     The examples go *before* the user's latest message and the situation note goes last. With the examples
-    last (ex2), their details were the freshest thing she'd read, and 30% of the concrete things she named
-    weren't in the picture (baseline 19%): a grin, a laugh, a turtleneck, all from examples."""
+    last, their details were the freshest thing she'd read, and she named things that weren't in the picture
+    (a grin, a laugh, a turtleneck), all from the examples."""
     if not entries:
         return None
     tags, note = situation(history)
     ## No examples on task turns: she copied their file names and list items as if a tool had returned them
-    ## (ex1 gate: "todo.txt, shopping.txt, journal.txt" when the real list was plan.txt).
     if not tags or "task" in tags:
         return None
-    ## None on ordinary chat either (2026-12-14): every chat example was a polished one-liner, and three of them
-    ## before each reply made her talk in punchlines ("sounds artificial"). Chat runs on persona.md alone.
+    ## None on ordinary chat either: polished one-liner examples made her talk in punchlines. Chat runs on
+    ## persona.md alone.
     if tags[0] == "chat":
         return None
     if "danger" in tags:   ## The act drops entirely: no style examples, only the care ones
@@ -256,8 +256,8 @@ def style_parts(history: list[dict], entries: list[dict], k: int = 3,
                       if m.get("role") == "user"
                       and not str(m.get("content") or "").startswith(("(Note from the app", "Your last tool call was invalid JSON."))), "")
     chosen = pick(entries, user_text, tags, k=k, rng=rng)
-    lines = ["(Note from the app, not the user: how Coco sounds in other conversations, as style reference only. "
-             "These are different pictures and people. Never reuse these lines or their details.)"]
+    lines = [("(Note from the app, not the user: how Coco sounds in other conversations, as style reference only. "
+              "These are different pictures and people. Never reuse these lines or their details.)")]
     for e in chosen:
         lines.append("")
         if e.get("context"):
@@ -266,12 +266,10 @@ def style_parts(history: list[dict], entries: list[dict], k: int = 3,
         lines.append(f"Coco: {e['coco']}")
     now = None
     if note:
-        if tags[0] != "picture":
-            now = f"(Note from the app, not the user: {note})"
-        elif tags[1] == "minor":
+        if tags[0] != "picture" or tags[1] == "minor":
             now = f"(Note from the app, not the user: {note})"
         else:
-            ## ex3: grounded, but on follow-ups she sometimes said her first reply again instead of answering
+            ## Without the "answer what they just asked" line, follow-ups got her first reply repeated
             now = (f"(Note from the app, not the user: {note} Answer what the user just asked, not a rerun of your "
                    "last reply. Name only what the tool result above says is there; nothing from the style examples.)")
     return "\n".join(lines), now

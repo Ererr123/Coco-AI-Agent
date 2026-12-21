@@ -16,7 +16,6 @@ under your Claude login.
 import subprocess
 from pathlib import Path
 
-import job_finder as jf
 import job_writer
 
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["decided", "answer", "reason"],

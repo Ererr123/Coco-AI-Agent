@@ -17,12 +17,12 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class PointTarget:
-    x: int          # Center X in screen pixels
-    y: int          # Center Y in screen pixels
-    w: int          # Box width in pixels
-    h: int          # Box height in pixels
-    source: str     # "ocr", "uia", or "vision"
-    label: str      # Matched text or query
+    x: int          ## Box centre, physical screen pixels
+    y: int
+    w: int
+    h: int
+    source: str     ## "ocr", "uia", or "vision"
+    label: str      ## Matched text, or the query for vision
 
 
 def _norm(s: str) -> str:
@@ -30,6 +30,7 @@ def _norm(s: str) -> str:
 
 
 def _rank_match(q: str, nl: str) -> int | None:
+    ## Lower is better: 0 exact, 1 whole word, 2 substring, 3 label inside the query (4+ chars, so "a" can't match)
     if not nl:
         return None
     if nl == q:
@@ -54,26 +55,23 @@ def _best_in_boxes(query: str, boxes: list[dict] | None, source: str) -> tuple[i
         rank = _rank_match(q, nl)
         if rank is None:
             continue
-        bx = b.get("x")
-        by = b.get("y")
+        bx, by, bw, bh = b.get("x"), b.get("y"), b.get("w"), b.get("h")
         if bx is None or by is None:
             continue
         try:
             fx, fy = float(bx), float(by)
-            fw = float(b.get("w") if b.get("w") is not None else 1)
-            fh = float(b.get("h") if b.get("h") is not None else 1)
+            fw = float(1 if bw is None else bw)
+            fh = float(1 if bh is None else bh)
         except (TypeError, ValueError):
             continue
-        if not (math.isfinite(fx) and math.isfinite(fy) and math.isfinite(fw) and math.isfinite(fh)):
+        if not all(map(math.isfinite, (fx, fy, fw, fh))):
             continue
-        x = int(round(fx))
-        y = int(round(fy))
-        w = max(1, int(round(fw)))
-        h = max(1, int(round(fh)))
-        pt = PointTarget(x=x + w // 2, y=y + h // 2, w=w, h=h, source=source, label=label)
-        score = (rank, abs(len(nl) - len(q)))
+        score = (rank, abs(len(nl) - len(q)))   ## Same rank: the label closest in length to the query wins
         if best is None or score < best[:2]:
-            best = (score[0], score[1], pt)
+            w = max(1, int(round(fw)))
+            h = max(1, int(round(fh)))
+            pt = PointTarget(x=int(round(fx)) + w // 2, y=int(round(fy)) + h // 2, w=w, h=h, source=source, label=label)
+            best = (*score, pt)
     return best
 
 
@@ -119,6 +117,7 @@ def parse_vision_box(
     if mode == "norm" or (mode == "auto" and max_v <= 1.0):
         x1, x2 = x1 * screen_w, x2 * screen_w
         y1, y2 = y1 * screen_h, y2 * screen_h
+    ## Auto only assumes Qwen's 0..1000 grid on screens bigger than that, where it can't be ambiguous with pixels
     elif mode == "qwen" or (mode == "auto" and max_v <= 1000.0 and (screen_w > 1000 or screen_h > 1000)):
         x1, x2 = (x1 / 1000.0) * screen_w, (x2 / 1000.0) * screen_w
         y1, y2 = (y1 / 1000.0) * screen_h, (y2 / 1000.0) * screen_h
@@ -157,7 +156,7 @@ def locate_target(
     ocr_hit = _best_in_boxes(query, ocr_boxes, "ocr")
     uia_hit = _best_in_boxes(query, uia_elements, "uia")
     if ocr_hit and uia_hit:
-        # Compare rank (exact < whole-word < substring < reverse); tie breaks toward cheaper OCR
+        ## Better rank wins; a tie goes to OCR
         return ocr_hit[2] if ocr_hit[0] <= uia_hit[0] else uia_hit[2]
     if ocr_hit:
         return ocr_hit[2]
@@ -180,7 +179,7 @@ def walk_side_for_target(
     hi = max(lo, work_left + work_w - mascot_w - margin_px)
     stand_right = target_x + gap_px
     stand_left = target_x - mascot_w - gap_px
-    if stand_right <= hi:
+    if stand_right <= hi:   ## Prefer her right of the target, facing back toward it
         return (int(max(lo, stand_right)), "left")
     return (int(max(lo, min(hi, stand_left))), "right")
 
@@ -200,7 +199,7 @@ def aim_vector_from_screen(
     dx > 0 is screen-right (her left); dy > 0 is up; dz is forward reach.
     """
     sx = mascot_x + mascot_w * 0.5
-    sy = mascot_y + mascot_h * 0.34   # Approximate shoulder height
+    sy = mascot_y + mascot_h * 0.34   ## Roughly her shoulder
     dx = (target_x - sx) / max(1.0, screen_w * 0.35)
     dy = -(target_y - sy) / max(1.0, screen_h * 0.35)
     dx = round(max(-1.0, min(1.0, dx)), 3)

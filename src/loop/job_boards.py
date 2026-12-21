@@ -21,8 +21,7 @@ import json
 import re
 import sys
 import time
-import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import job_finder as jf
@@ -34,10 +33,10 @@ WORKDAY_MAX = 200           ## Postings read per Workday site, at most (newest f
 PAUSE_S = 0.5               ## Between requests to one site
 
 ## Where a posting link says which board it's on
-LINKS = [(re.compile(r"(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/(?:embed/job_app\?for=)?([\w-]+)", re.I), "greenhouse"),
-         (re.compile(r"jobs\.lever\.co/([\w.-]+)", re.I), "lever"),
-         (re.compile(r"jobs\.ashbyhq\.com/([\w.%-]+)", re.I), "ashby"),
-         (re.compile(r"(https://[\w-]+\.wd\d+\.myworkday(?:jobs|site)\.com)/(?:[a-z]{2}-[A-Z]{2}/)?(?:recruiting/[\w-]+/)?([\w-]+)", re.I), "workday")]
+LINKS = [(re.compile(r"(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/(?:embed/job_app\?for=)?([\w-]+)", re.IGNORECASE), "greenhouse"),
+         (re.compile(r"jobs\.lever\.co/([\w.-]+)", re.IGNORECASE), "lever"),
+         (re.compile(r"jobs\.ashbyhq\.com/([\w.%-]+)", re.IGNORECASE), "ashby"),
+         (re.compile(r"(https://[\w-]+\.wd\d+\.myworkday(?:jobs|site)\.com)/(?:[a-z]{2}-[A-Z]{2}/)?(?:recruiting/[\w-]+/)?([\w-]+)", re.IGNORECASE), "workday")]
 
 
 favored = jf.favored
@@ -113,7 +112,7 @@ def category(title: str) -> str:
     """The list's categories, from the title alone: a board doesn't say. "" for jobs that aren't either."""
     if jf.AI_TITLE.search(title):
         return "AI/ML/Data"
-    if jf.SWE_TITLE.search(title) or re.search(r"\b(developer|programmer)\b", title, re.I):
+    if jf.SWE_TITLE.search(title) or re.search(r"\b(developer|programmer)\b", title, re.IGNORECASE):
         return "Software"
     return ""
 
@@ -163,7 +162,7 @@ def ashby(slug: str, company: str, get) -> list[dict]:
     return out
 
 
-POSTED = re.compile(r"posted (today|yesterday|(\d+)\+? days? ago)", re.I)
+POSTED = re.compile(r"posted (today|yesterday|(\d+)\+? days? ago)", re.IGNORECASE)
 
 
 def posted_ago(text: str, now: float) -> float:
@@ -207,7 +206,7 @@ def workday(site: str, company: str, get, profile: dict, now: float, pause=time.
         posts = page.get("jobPostings") or []
         for p in posts:
             title = p.get("title", "")
-            if not category(title) or any(re.search(rf"\b{re.escape(w)}\b", title, re.I)
+            if not category(title) or any(re.search(rf"\b{re.escape(w)}\b", title, re.IGNORECASE)
                                           for w in jf.items(profile.get("skip_titles"))):
                 continue
             pause(PAUSE_S)
@@ -269,7 +268,7 @@ def main() -> int:
         return 0
     jobs = fetch(read_boards(), profile)
     for j in sorted(jobs, key=lambda j: -j["date_posted"]):
-        print(f"  {datetime.fromtimestamp(j['date_posted'] or 0, timezone.utc):%Y-%m-%d}  {j['company_name'][:22]:22} "
+        print(f"  {datetime.fromtimestamp(j['date_posted'] or 0, UTC):%Y-%m-%d}  {j['company_name'][:22]:22} "
               f"| {j['title'][:60]} | {'; '.join(j['locations'])[:40]}")
     print(f"{len(jobs)} open in your favored places.")
     return 0

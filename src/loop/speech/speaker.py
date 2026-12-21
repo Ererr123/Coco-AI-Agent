@@ -60,20 +60,18 @@ def is_default(dev, kind: str) -> bool:
 
 def device_label(dev, kind: str) -> str:
     """The device's name for people: the actual default device's name when it's the system default."""
-    if is_default(dev, kind):
-        return full_name(sd.query_devices(kind=kind)["name"], kind)
-    return full_name(sd.query_devices(dev)["name"], kind)
+    info = sd.query_devices(kind=kind) if is_default(dev, kind) else sd.query_devices(dev)
+    return full_name(info["name"], kind)
 
 
 def find_device(name: str | None, kind: str):
     """A sound device by part of its name ("AirPods", "USB"). None: the system default (on Windows the
     Sound Mapper, so reopening follows the default if it changes; elsewhere PortAudio's default)."""
+    key = _channels_key(kind)
     if not name:
-        key = _channels_key(kind)
         return next((i for i, d in enumerate(sd.query_devices())
                      if d["name"] == MAPPER[kind] and d[key] > 0), None)
     apis = [api["name"] for api in sd.query_hostapis()]
-    key = _channels_key(kind)
 
     def rank(i: int, dev) -> tuple[int, int]:
         api = apis[dev["hostapi"]]
@@ -202,16 +200,15 @@ class Speaker:
     def _play_loop(self) -> None:
         gap = np.zeros(int(self.tts.sample_rate * GAP_SECONDS), np.float32)
         while True:
-            item = self.audio.get()
-            generation, samples, sentence = item if len(item) == 3 else (item[0], item[1], "")
+            generation, samples, sentence = self.audio.get()
             with self.lock:
                 if generation != self.generation:
                     continue
                 with self.buffer_lock:
                     self.buffer.append(np.concatenate([samples, gap]))
                     self.buffered += len(samples) + len(gap)
-            # Analyze AFTER audio is queued so lip sync adds zero latency to first-audio playback;
-            # attach emotion tag from Coco's own sentence and emit None on failure for loudness fallback.
+            ## Analysed after the audio is queued, so lip sync never delays her voice. None on failure:
+            ## the page falls back to loudness.
             if self.on_track:
                 try:
                     track = lipsync.analyze(samples, self.tts.sample_rate)

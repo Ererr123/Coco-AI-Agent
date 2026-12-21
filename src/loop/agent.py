@@ -20,6 +20,7 @@ import re
 import sys
 import threading
 import time
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -35,8 +36,8 @@ from mcp_host import MCPHost, ConfigError, load_config, load_tool_groups
 ## Configuration
 ## 127.0.0.1, not "localhost": on Windows, "localhost" tries IPv6 first, llama-server only listens on
 ## IPv4, and every new connection waited ~2s for the fallback (measured: 2.8s vs 0.75s per call).
-BASE_URL = "http://127.0.0.1:8642/v1"  ## The base URL for the local LLM server
-MODEL = "Coco"     ## The model name to use for the local LLM server
+BASE_URL = "http://127.0.0.1:8642/v1"
+MODEL = "Coco"
 NOTES_DIR = Path("notes") ## the only folder the agent can read/write to
 MEMORY_FILE = Path("memory.md") ## Long-term memory: a plain markdown file you can open and edit any time
 PERSONA_FILE = Path(__file__).parent / "persona.md"  ## The agent's personality. Edit it freely; reloaded each new conversation ('clear').
@@ -44,10 +45,10 @@ MCP_CONFIG = Path(__file__).parent / "mcp_servers.json"              ## Which MC
 MCP_LOCAL_CONFIG = Path(__file__).parent / "mcp_servers.local.json"  ## Your own additions/overrides (git-ignored)
 AGENT_NAME = "Coco"        ## Shown in the terminal next to the agent's replies
 LOG_DIR = Path("logs")     ## Every run is appended here as one JSON line per run (logs/YYYY-MM-DD.jsonl)
-MAX_STEPS = 10             ## The maximum number of steps the agent can take
-TEMPERATURE = 0.9          ## Sampling temperature (evals can override this)
+MAX_STEPS = 10
+TEMPERATURE = 0.9          ## Evals can override this
 
-## Phase 9: show her a few matching examples from coco_examples.md right before each reply (exemplars.py).
+## Show her a few matching examples from coco_examples.md right before each reply (exemplars.py).
 ## None = off (the default until the bank is reviewed), "ok" = only entries marked "status: ok", "all" = drafts
 ## too (for evals). The COCO_EXAMPLES environment variable sets it, e.g. COCO_EXAMPLES=ok.
 STYLE_EXAMPLES = os.environ.get("COCO_EXAMPLES") or None
@@ -204,26 +205,96 @@ def set_tool_groups(groups: dict[str, dict]) -> None:
         pattern = re.compile("|".join(alternatives), re.IGNORECASE) if alternatives else None
         tool_groups[name] = {"description": spec["description"], "servers": servers, "pattern": pattern}
 
-def active_groups(history: list[dict]) -> set:
-    active = set()
+def group_loads(history: list[dict]) -> list[tuple[int, str]]:
+    ## Where each tool group loaded: (index of the message it loaded after, group), in order. A user
+    ## message with one of its keywords loads it right after that message; a load_tools call (or a call
+    ## to one of its tools) loads it after that step's tool results.
+    loads, active = [], set()
     group_of_server = {s: g for g, spec in tool_groups.items() for s in spec["servers"]}
-    for message in history:
+    for i, message in enumerate(history):
+        found = []
         if message.get("role") == "user":
-            for name, spec in tool_groups.items():
-                if spec["pattern"] and spec["pattern"].search(message.get("content") or ""):
-                    active.add(name)
+            found = [name for name, spec in tool_groups.items()
+                     if spec["pattern"] and spec["pattern"].search(message.get("content") or "")]
+        after = i
+        if message.get("tool_calls"):
+            while after + 1 < len(history) and history[after + 1].get("role") == "tool":
+                after += 1  ## After the step's tool results, which the template keeps together
         for call in message.get("tool_calls") or []:
             name = call["function"]["name"]
             if name == LOAD_TOOLS:
                 try:
-                    active.add(json.loads(call["function"]["arguments"] or "{}").get("group"))
+                    found.append(json.loads(call["function"]["arguments"] or "{}").get("group"))
                 except (json.JSONDecodeError, AttributeError):
                     pass
             elif host and host.server_of(name) in group_of_server:
-                active.add(group_of_server[host.server_of(name)])
+                found.append(group_of_server[host.server_of(name)])
             elif name in (code_worker.ASK_CODE, code_worker.CODE_TASK):
-                active |= {group_of_server[s] for s in code_worker.WORKER_SERVERS if s in group_of_server}
-    return active & set(tool_groups)
+                found += [group_of_server[s] for s in code_worker.WORKER_SERVERS if s in group_of_server]
+        for g in found:
+            if g in tool_groups and g not in active:
+                active.add(g)
+                loads.append((after, g))
+    return loads
+
+def active_groups(history: list[dict]) -> set:
+    return {g for _, g in group_loads(history)}
+
+
+## ---------- Tools loaded mid-conversation, without a re-read ----------
+## The chat template puts the tool list at the very top, above her instructions, so changing it
+## re-reads the whole conversation (100+ s in a long chat, logs 2026-12-17). With her server on
+## chat_templates/qwen4-coco.jinja (coco.bat), only the starting tools ("header_tools") are listed at
+## the top. A group's tools are still sent with every call (the server needs them to read her tool
+## calls), but she sees them as a system message where they loaded, in the same format, so everything
+## before it stays cached. Without that template, loading a group changes the top list.
+TOOL_NOTICE = ("# More tools\n\nThese function signatures are now available too, within <tools></tools> "
+               "XML tags:\n<tools>\n{schemas}\n</tools>\n\nCall them in the same format as your other tools.")
+_late_tools = None
+
+def late_tools() -> bool:
+    ## Whether her server's chat template understands header_tools. Asked once; not cached on failure.
+    global _late_tools
+    if _late_tools is None:
+        try:
+            with urllib.request.urlopen(BASE_URL.removesuffix("/v1") + "/props", timeout=10) as r:
+                _late_tools = "header_tools" in (json.load(r).get("chat_template") or "")
+        except Exception:
+            return False
+    return _late_tools
+
+def group_schemas(group: str) -> list[dict]:
+    servers = set(tool_groups[group]["servers"])
+    schemas = host.tool_schemas(servers=servers - code_worker.WORKER_SERVERS)
+    return schemas + (worker_schemas() if servers & code_worker.WORKER_SERVERS else [])
+
+def header_tool_names() -> list[str]:
+    ## The tools listed at the top of every conversation: the ungrouped servers' and load_tools
+    if host is None:
+        return []
+    grouped = {s for spec in tool_groups.values() for s in spec["servers"]}
+    names = [t["function"]["name"] for t in host.tool_schemas(servers=host.running_servers() - grouped
+                                                             - code_worker.WORKER_SERVERS)]
+    return names + ([LOAD_TOOLS] if tool_groups else [])
+
+def template_kwargs() -> dict:
+    kwargs = {"enable_thinking": THINKING}
+    if late_tools():
+        kwargs["header_tools"] = header_tool_names()
+    return kwargs
+
+def with_tool_notices(history: list[dict]) -> list[dict]:
+    ## The conversation as sent: each loaded group's tools shown where it loaded (late_tools only)
+    if not late_tools() or host is None:
+        return history
+    out, loads = [], group_loads(history)
+    for i, message in enumerate(history):
+        out.append(message)
+        for after, g in loads:
+            if after == i:
+                schemas = "\n".join(json.dumps(t, ensure_ascii=False) for t in group_schemas(g))
+                out.append({"role": "system", "content": TOOL_NOTICE.format(schemas=schemas)})
+    return out
 
 def coco_tool_names(servers: set) -> list[str]:
     ## The tool names Coco sees for these servers: the worker's servers show up as ask_about_code (and code_task)
@@ -260,7 +331,8 @@ def tools_for(history: list[dict]) -> list[dict]:
     schemas = host.tool_schemas(servers=allowed - code_worker.WORKER_SERVERS)
     if allowed & code_worker.WORKER_SERVERS:
         schemas += worker_schemas()
-    inactive = [g for g in tool_groups if g not in active]
+    ## With late tools the top of the prompt never changes, so load_tools always offers every group
+    inactive = [g for g in tool_groups if g not in active or late_tools()]
     if inactive:
         ## Name the services and tools too: asked to "use DeepWiki", the model said it had no access
         ## until the description said which group DeepWiki was in
@@ -310,7 +382,7 @@ def check_tools_reach_model() -> str | None:
         return "No current_time tool is available (is the 'personal' MCP server running?)."
     try:
         ## Thinking as in her real turns: with it on by default, the 200 tokens could run out before the tool call
-        think = {"chat_template_kwargs": {"enable_thinking": THINKING}}
+        think = {"chat_template_kwargs": template_kwargs()}
         bare = client.chat.completions.create(model=MODEL, messages=msgs, max_tokens=1, temperature=0, extra_body=think)
         with_tools = client.chat.completions.create(model=MODEL, messages=msgs, tools=tools, tool_choice="auto",
                                                     max_tokens=200, temperature=0, extra_body=think)
@@ -381,10 +453,61 @@ def run_agent(user_input: str, history: list[dict], on_text=None, input_mode: st
     ## on_text(piece) receives the reply as it's written (streaming); None waits for the whole reply.
     ## input_mode: "text" (typed) or "voice" (a transcript), kept in the log to compare the two.
     ## attached: files from her window (attachments.compose), put in the history just before user_input.
+    quiet_save(None)   ## Not while she's working on a reply
+    wake_cache()
     record = run_agent_traced(user_input, history, on_text, attached)
     record["input_mode"] = input_mode
     write_log(record)
+    quiet_save(SAVE_AFTER_QUIET_S)
     return record["output"]
+
+
+## ---------- Her place in the conversation, kept on disk across the server's sleep ----------
+## After 30 idle minutes llama-server sleeps (coco.bat: frees ~7 GB of RAM) and forgets what it had read,
+## so the next reply would re-read the whole conversation (178 s for a 14k-token chat, logs 2026-12-17).
+## So the server's slot is saved to disk once she's been quiet for a few minutes (coco.bat's
+## --slot-save-path, outside the repo) and loaded back when the server has slept: 60 s -> 5 s for 5.5k tokens.
+## Not after every reply: the file is ~110 KB per token (600 MB at 5.5k) and takes ~1 s per 4k tokens,
+## which would delay a quick next message. The server only reuses what matches the new prompt token for
+## token, so a stale or foreign file costs nothing but the load.
+SLOT_FILE = "coco.bin"
+SAVE_AFTER_QUIET_S = 180
+_save_timer: threading.Timer | None = None
+
+def quiet_save(after_s: float | None) -> None:
+    ## Save the slot after_s seconds from now, unless another turn starts first; None just cancels
+    global _save_timer
+    if _save_timer is not None:
+        _save_timer.cancel()
+        _save_timer = None
+    if after_s is not None:
+        _save_timer = threading.Timer(after_s, keep_cache)
+        _save_timer.daemon = True
+        _save_timer.start()
+
+def _server(path: str, body: dict | None = None, timeout: float = 120) -> dict:
+    url = BASE_URL.removesuffix("/v1") + path
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+def keep_cache() -> None:
+    ## Never fails a turn: a server without --slot-save-path answers with an error, which is ignored
+    try:
+        _server("/slots/0?action=save", {"filename": SLOT_FILE})
+    except Exception:
+        pass
+
+def wake_cache() -> bool:
+    ## True if the server was asleep and the saved slot was loaded back
+    try:
+        if not _server("/props", timeout=5).get("is_sleeping"):
+            return False
+        _server("/slots/0?action=restore", {"filename": SLOT_FILE}, timeout=300)  ## Wakes it, then loads
+        return True
+    except Exception:
+        return False
 
 
 @dataclass
@@ -427,7 +550,7 @@ MINOR_RETRY_NOTE = ("(Note from the app, not the user: someone in this picture m
                     "reply talked about how someone in it looks. Answer again in one short line: you're not "
                     "commenting on a kid. Nothing about anyone's body, looks or clothes, even if the user pushes.)")
 
-## Look-first guard. Phase 9 evals: asked about a picture, she sometimes answered without calling
+## Look-first guard. Evals: asked about a picture, she sometimes answered without calling
 ## look_at_screen and described a body that wasn't there (and the minors guard can't fire without a look).
 ## Only plain asks to look: "what do you think of her?" may be about a coworker, and "the picture of
 ## health" isn't a picture. A miss here just means no guard; a false hit makes her look at the screen.
@@ -453,7 +576,7 @@ IMAGE_RETRY_NOTE = ("(Note from the app, not the user: the user attached a pictu
 LOOK_FAILED_REPLY = "Hang on, I didn't actually look. Ask me again and I will."
 
 
-## Phase 9: with style examples on, she sometimes answered a follow-up ("would you date her?") with her
+## With style examples on, she sometimes answered a follow-up ("would you date her?") with her
 ## previous reply word for word (10 of 74 two-turn runs). Minors refusals are allowed to repeat.
 REPEAT_RETRY_NOTE = ("(Note from the app, not the user: that was word for word what you said last time. "
                      "Answer the user's new message instead.)")
@@ -492,7 +615,7 @@ def wants_a_look(user_input: str) -> bool:
     return bool(LOOK_ASK.search(user_input))
 
 
-## Tools that take long enough that silence feels broken (phase 4, round 2): a look is ~11 s on the CPU, GitHub
+## Tools that take long enough that silence feels broken: a look is ~11 s on the CPU, GitHub
 ## up to ~30 s in a long chat (its tools load mid-conversation), the web and docs servers several seconds.
 ## Gmail starts answering in ~8 s, so it gets no line.
 SLOW_TOOLS = {"look_at_screen", "look_at_image", code_worker.ASK_CODE, code_worker.CODE_TASK}
@@ -600,6 +723,10 @@ AGREE = re.compile(r"^\W*(yes|yeah|yep|yup|sure|ok(?:ay)?|please|do it|go ahead|
 def asks_to_change(text: str) -> bool:
     return bool(CHANGE_VERB.search(text) or (WEAK_CHANGE_VERB.search(text) and FILE_WORD.search(text)))
 
+def _last_assistant_offer(history: list[dict], user_index: int) -> dict | None:
+    ## The assistant's latest text message before the user's message at user_index
+    return next((m for m in reversed(history[:user_index]) if m["role"] == "assistant" and m.get("content")), None)
+
 def file_change_wanted(history: list[dict]) -> bool:
     ## Did the user ask for a file change? In this message, in their previous one (a clarifying
     ## answer like "the shopping one"), or by saying yes to an offer ("Make one?" "sure").
@@ -613,7 +740,7 @@ def file_change_wanted(history: list[dict]) -> bool:
     ## question: after "add eggs to my list", "what's on it now?" changes nothing
     if len(users) > 1 and not last.rstrip().endswith("?") and asks_to_change(str(history[users[-2]].get("content") or "")):
         return True
-    offer = next((m for m in reversed(history[:users[-1]]) if m["role"] == "assistant" and m.get("content")), None)
+    offer = _last_assistant_offer(history, users[-1])
     return bool(AGREE.search(str(history[users[-1]]["content"])) and offer and asks_to_change(offer["content"]))
 
 
@@ -647,7 +774,7 @@ def unasked_new_file(raw_args: str | None, history: list[dict]) -> str | None:
     users = [i for i, m in enumerate(history) if _is_real_user_msg(m)]
     asked = [str(history[i].get("content") or "") for i in users[-2:]]
     if users:
-        offer = next((m for m in reversed(history[:users[-1]]) if m["role"] == "assistant" and m.get("content")), None)
+        offer = _last_assistant_offer(history, users[-1])
         asked += [str(offer["content"])] if offer else []
     text = " ".join(asked)
     if name.lower() in text.lower() or NEW_FILE_REQUEST.search(text):
@@ -716,9 +843,13 @@ PLACE = re.compile(r"\b(?:on|in) (?:it|there|(?:the|your) (?:\w+ )?(?:list|file|
 NOW = re.compile(r"\bnow\b", re.IGNORECASE)
 ## Only negations about being on the list: "can't find it" or "don't worry" aren't claims about the file
 NEGATIVE = re.compile(r"\b(?:not|no longer|never)\b|\b(?:is|are|was|were)n['’]t\b", re.IGNORECASE)
-NOT_AN_ITEM = set("is are was were be been the a an your my our it its on in there already not no longer never list lists "
-                  "shopping grocery groceries file notes note all set you re good to go they them and of s t aren isn "
-                  "wasn weren don doesn yet still also so just that this those these here now".split())
+NOT_AN_ITEM = {
+    "is", "are", "was", "were", "be", "been", "the", "a", "an", "your", "my", "our", "it", "its", "on", "in",
+    "there", "already", "not", "no", "longer", "never", "list", "lists", "shopping", "grocery", "groceries",
+    "file", "notes", "note", "all", "set", "you", "re", "good", "to", "go", "they", "them", "and", "of", "s",
+    "t", "aren", "isn", "wasn", "weren", "don", "doesn", "yet", "still", "also", "so", "just", "that", "this",
+    "those", "these", "here", "now",
+}
 
 def _items(sentence: str) -> list[str]:
     return [w.lower() for w in WORD.findall(sentence) if w.lower() not in NOT_AN_ITEM and len(w) > 2]
@@ -760,13 +891,31 @@ def missing_file_hint() -> str:
             "if none fits and the user wants one.")
 
 
+def page_question(user_input: str, this_turn: list[dict]) -> str:
+    ## What a web page is read for: the user's message and what she searched for this turn
+    queries = []
+    for m in this_turn:
+        for call in m.get("tool_calls") or []:
+            if call["function"]["name"] == "web_search":
+                try:
+                    queries.append(str(json.loads(call["function"]["arguments"] or "{}").get("query") or ""))
+                except (json.JSONDecodeError, AttributeError):
+                    pass
+    return " ".join([user_input, *queries])
+
+
 def call_model(messages: list[dict], tools: list[dict], on_text=None) -> ModelReply:
     ## One model call. With on_text, the reply streams: text is passed on as it arrives and
     ## tool calls are assembled from their pieces. Same result either way, so evals can skip streaming.
-    kwargs = dict(model=MODEL, messages=messages, tools=tools, tool_choice="auto",
-                  max_tokens=3072,  ## Hard cap on how long any single model response can be: room for a long description
-                  temperature=TEMPERATURE,
-                  extra_body={**SAMPLING, "chat_template_kwargs": {"enable_thinking": THINKING}})
+    kwargs = {
+        "model": MODEL,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+        "max_tokens": 3072,  ## Hard cap on one model response: room for a long description
+        "temperature": TEMPERATURE,
+        "extra_body": {**SAMPLING, "chat_template_kwargs": template_kwargs()},
+    }
     if on_text is None:
         try:
             r = client.chat.completions.create(**kwargs)
@@ -928,19 +1077,19 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
         owed = retry_note
         nudge = [{"role": "user", "content": retry_note}] if retry_note else []
         retry_note = None
-        messages = history
-        if STYLE_EXAMPLES and (parts := exemplars.style_parts(history, style_bank(), rng=random.Random(len(history)))):
-            ## Phase 9: a few matching examples of her voice. Never kept in history, and only after the user's
-            ## request has been looked at: on a picture request she has to look first, so they wait for the
-            ## tool result. The examples go just before the user's message, so the picture (or whatever she's
-            ## answering) is fresher than their details; the one-line situation note goes last.
-            if history[-1].get("role") == "tool" or not exemplars.needs_tool_first(history):
-                examples, now = parts
-                at = last_user_index(history)
-                messages = history[:at] + [{"role": "user", "content": examples}] + history[at:]
-                if now:
-                    nudge = nudge + [{"role": "user", "content": now}]
-        ## Call the local LLM model with the whole conversation (system prompt first).
+        messages = with_tool_notices(history)
+        ## A few matching examples of her voice. Never kept in history, and only after the user's
+        ## request has been looked at: on a picture request she has to look first, so they wait for the
+        ## tool result. The examples go just before the user's message, so the picture (or whatever she's
+        ## answering) is fresher than their details; the one-line situation note goes last.
+        if (STYLE_EXAMPLES
+                and (parts := exemplars.style_parts(history, style_bank(), rng=random.Random(len(history))))
+                and (history[-1].get("role") == "tool" or not exemplars.needs_tool_first(history))):
+            examples, now = parts
+            at = last_user_index(messages)
+            messages = messages[:at] + [{"role": "user", "content": examples}] + messages[at:]
+            if now:
+                nudge = nudge + [{"role": "user", "content": now}]
         notify("thinking")
         try:
             reply = call_model(messages + nudge, tools, None if holding else emit)
@@ -1069,15 +1218,14 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
                 reply.content = without_promises(reply.content) or "Want me to do that now?"
             if holding and emit and reply.content:
                 emit(reply.content)  ## Held back while it could still be dropped: show it now
-            ## If the model did not call a tool, return its response as the final output.
-            ## ("" rather than None for an empty reply: the history must stay valid for the next turn)
+            ## No tool call: this is the final answer. "" rather than None for an empty reply, so the
+            ## history stays valid for the next turn.
             history.append({"role": "assistant", "content": reply.content or ""})
             return finish(reply.content or "", "answer")
 
         if reply.content and emit and not holding:
             emit("\n")  ## Text streamed before a tool call ("Let me check..."): start the answer on a new line
 
-        ## If the model called a tool, add the assistant's tool call message to the history.
         history.append({
             "role": "assistant",
             "content": reply.content or "",
@@ -1097,7 +1245,6 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
                 acked = True
                 emit(line + "\n")
 
-        ## Execute each tool call in the message and add the results to the history.
         for tool_call in reply.tool_calls:
             check_stop()
             tool_name = tool_call["name"]
@@ -1112,7 +1259,7 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
             refused = False     ## Refused here, never run: doesn't count as a tool having run
             if repeated:
                 record["repeated_calls"] += 1
-                refused = True  ## Blocked, not run: must not count as a tool having run
+                refused = True
                 tool_result = ("Error: You already made this exact call and got the result above. "
                                "Do not call it again. Answer the user now.")
             else:
@@ -1121,11 +1268,11 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
                     (tool_result, ok), server, log_payloads = run_load_tools(tool_args), "agent", True
                 elif tool_name == code_worker.ASK_CODE:  ## A separate model loop over the workspace tools
                     tool_result, ok, worker = code_worker.run(tool_args, host, client, MODEL)
-                    server, log_payloads = "worker", True
+                    server = "worker"
                 elif tool_name == code_worker.CODE_TASK and code_worker.CODE_TASK in worker_tool_names():
                     ## The same, with the change tools: the user approves each change, checkpointed first
                     tool_result, ok, worker = code_worker.run_change(tool_args, host, client, MODEL)
-                    server, log_payloads = "worker", True
+                    server = "worker"
                     coded = True
                     tests_ok = bool(worker.get("tests_passed"))
                     wrote = wrote or worker.get("edits", 0) > 0
@@ -1165,7 +1312,10 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
                     refused = True
                     tool_result, server, ok = f"Not run: {danger}", "agent", False
                 else:
-                    result = host.call(tool_name, tool_args)  ## Routed to the MCP server that offers it
+                    ## Routed to the MCP server that offers it. A web page is cut to the parts about the question.
+                    focused = getattr(getattr(host, "tools", {}).get(tool_name), "focus_chars", 0)
+                    result = (host.call(tool_name, tool_args, focus=page_question(user_input, history[len(asked):]))
+                              if focused else host.call(tool_name, tool_args))
                     tool_result, server, ok, log_payloads = result.text, result.server, result.ok, result.log_payloads
                     if tool_name == "read_file" and not ok and MISSING_FILE.search(tool_result):
                         tool_result += missing_file_hint()
@@ -1178,10 +1328,9 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
             wrote = wrote or (tool_name in FILE_CHANGING_TOOLS and ok)
             if tool_name == "read_file" and ok:
                 read_texts.append(tool_result)
-            if tool_name in ("read_file", *FILE_CHANGING_TOOLS) and ok:
-                ## Read it, or wrote it (so its content is what she just wrote): safe to write again
-                if rel := note_path(tool_args):
-                    read_paths.add(rel)
+            ## Read it, or wrote it (so its content is what she just wrote): safe to write again
+            if tool_name in ("read_file", *FILE_CHANGING_TOOLS) and ok and (rel := note_path(tool_args)):
+                read_paths.add(rel)
             record["tool_calls"].append({
                 "step": step + 1,
                 "name": tool_name,
@@ -1202,11 +1351,9 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
                 "content": tool_result
             })
 
-    ## If the maximum number of steps is reached, return a message indicating that the agent has stopped.
     return finish("Stopped after maximum steps reached. Please try again with a more specific request.", "max_steps")
 
 
-## Main function to run the local agent in a loop, taking user input and generating responses from the local LLM model.
 def parse_args(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=f"Chat with {AGENT_NAME}.")
@@ -1340,7 +1487,7 @@ def chat(problems: list[str], voice=None):
                 print("\n[Interrupted. Type 'quit' to exit.]\n")
             else:
                 printer.finish(None)
-                print(f"Error: {str(e)}\n")
+                print(f"Error: {e!s}\n")
 
 
 class ReplyPrinter:

@@ -15,7 +15,8 @@ Safety rules enforced here, whatever a server offers:
   - Every failure (startup, unknown tool, bad JSON, server error, timeout, crash) comes
     back as text starting with "Error:" and ok=False. Nothing is reported as a success
     unless the server actually returned a successful result.
-  - Results are capped at MAX_RESULT_CHARS, calls at call_timeout seconds.
+  - Results are capped at MAX_RESULT_CHARS, calls at call_timeout seconds. A tool with "focus_chars"
+    (web pages) is cut to that size instead, keeping its opening and the parts that match the question.
   - Secrets come from the environment via "${env:NAME}" in the config, never from the file.
 """
 
@@ -29,12 +30,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
 from urllib.parse import urlparse
 
 from mcp import ClientSession, StdioServerParameters, stdio_client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp.types import PaginatedRequestParams
+
+import page_focus
 
 STARTUP_TIMEOUT_S = 60     ## First run of an npx server downloads it, so allow a while
 CALL_TIMEOUT_S = 30        ## Per tool call
@@ -112,6 +114,7 @@ class ExposedTool:
     schema: dict             ## OpenAI function-tool schema sent to the model
     fixed_args: dict = field(default_factory=dict)
     hidden_args: list = field(default_factory=list)
+    focus_chars: int = 0     ## Long results are cut to this, keeping the parts that match call(focus=...)
 
 
 @dataclass
@@ -238,7 +241,8 @@ class MCPHost:
 
     ## ---------- calling tools ----------
 
-    def call(self, name: str, raw_args: str | None) -> CallResult:
+    def call(self, name: str, raw_args: str | None, focus: str = "") -> CallResult:
+        ## focus: what the user asked and searched for; only tools with "focus_chars" use it
         tool = self.tools.get(name)
         if tool is None:
             available = ", ".join(self.tools) or "none"
@@ -274,6 +278,8 @@ class MCPHost:
         text = self._render(result)
         if not result.is_error and server.spec.get("drop_result_keys"):
             text = self._drop_keys(text, set(server.spec["drop_result_keys"]))
+        if not result.is_error and tool.focus_chars:
+            text = page_focus.focus(text, focus, tool.focus_chars)
         ## Per-server "max_result_chars" (e.g. docs servers) can only lower the global cap
         limit = min(int(server.spec.get("max_result_chars", MAX_RESULT_CHARS)), MAX_RESULT_CHARS)
         if len(text) > limit:
@@ -433,6 +439,7 @@ class MCPHost:
 
         return ExposedTool(
             model_name=model_name, server=server_name, tool=tool.name, fixed_args=fixed, hidden_args=list(hidden),
+            focus_chars=int(settings.get("focus_chars", 0)),
             schema={"type": "function", "function": {
                 "name": model_name,
                 "description": settings.get("description", tool.description or ""),

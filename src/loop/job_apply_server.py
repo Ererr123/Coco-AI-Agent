@@ -32,6 +32,7 @@ from what you've told her, Claude answers it and the answer is saved in answers.
 import argparse
 import base64
 import csv
+import importlib
 import json
 import math
 import os
@@ -41,14 +42,11 @@ import secrets
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-
-from concurrent.futures import ThreadPoolExecutor
-
-import importlib
 
 import job_answers as ja
 import job_finder as jf
@@ -165,8 +163,7 @@ class Desk:
                  on_fixed=None, on_applied=None):
         self.data = data
         ## The server answers on several threads, and Coco's window makes its own Desk: the CSVs aren't safe to share
-        thread_lock = _LOCKS.setdefault(str(Path(data).resolve()).lower(), threading.Lock())
-        self._thread_lock = thread_lock
+        self._thread_lock = _LOCKS.setdefault(str(Path(data).resolve()).lower(), threading.Lock())
         self.write = write             ## Drafts written questions (job_writer.draft; tests pass a stub)
         self.resolve = resolve         ## Claude's call on a question the rules can't answer (job_resolver.resolve)
         self.on_needs_you = on_needs_you   ## Tells you a job needs you (Coco's app passes one); (row, questions)

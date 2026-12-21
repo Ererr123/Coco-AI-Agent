@@ -1,10 +1,10 @@
-// Talks to Coco's job_apply_server.py on this PC. Pages can't reach it: only this worker holds the key.
+// Bridge to Coco's local job_apply_server.py. Only this worker holds the key; pages can't reach the server.
 const DEFAULTS = { port: 8765, key: "" };
-// The key stays with the extension's own pages and this worker (content scripts in job sites can't read it)
-chrome.storage.local.setAccessLevel && chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
-// Tabs opened with "Next job" fill by themselves. In session storage: Chrome stops this worker when idle,
-// and anything kept in a variable would be forgotten
-// tab id -> the job link it was opened on (a closed posting redirects, and the link is what the server knows)
+// Hide the key from content scripts running in job sites
+chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
+
+// Tabs opened by "Next job" (they auto-fill): tab id -> the job URL it was opened on, since a closed posting
+// redirects and the server knows the original URL. Session storage because Chrome kills idle workers.
 async function opened() { return (await chrome.storage.session.get("openedJobs")).openedJobs || {}; }
 async function markOpened(id, url) {
   const tabs = await opened();
@@ -24,7 +24,7 @@ async function call(method, path, body) {
     r = await fetch(`http://127.0.0.1:${port}${path}`, {
       method, headers: { "X-Coco-Key": key, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body) });
-  } catch (e) {
+  } catch {
     throw new Error("Coco's job server isn't running: start it with  python job_apply_server.py  (in src/loop).");
   }
   const data = await r.json().catch(() => ({}));
@@ -33,25 +33,31 @@ async function call(method, path, body) {
 }
 
 async function nextJob(tabId) {
-  // Its version goes along: Chrome runs an unpacked extension's old files until it's reloaded, so newer files on disk
-  // (an update, or Claude's fix) come back as {reload: true}
+  // Chrome keeps running an unpacked extension's old code until reload, so the server compares versions and
+  // answers {reload: true} when newer files (an update, or Claude's fix) are on disk
   const out = await call("GET", "/next?v=" + encodeURIComponent(chrome.runtime.getManifest().version))
-    .catch(e => { if (/no such endpoint/.test(e.message)) return call("GET", "/next"); throw e; });   // An older server
-  if (out.reload) {   // Newer files on disk: the extension reloads with them, and this tab carries on
+    .catch(e => { if (/no such endpoint/.test(e.message)) return call("GET", "/next"); throw e; });   // Older server
+  if (out.reload) {   // Resumed in this tab after the reload (see resumeTab below)
     await chrome.storage.local.set({ resumeTab: tabId || -1 });
     chrome.runtime.reload();
     return { wait: "Loading Claude's fix..." };
   }
-  if (!out.job && tabId) await markOpened(tabId, null);   // The run stopped (a limit, or nothing ready): a normal tab again
   if (out.job) {
-    if (tabId) await markOpened(tabId, out.job.url);   // Before the page loads: it asks straight away
-    const tab = tabId ? await chrome.tabs.update(tabId, { url: out.job.url }) : await chrome.tabs.create({ url: out.job.url });
-    if (!tabId) await markOpened(tab.id, out.job.url);
+    const url = out.job.url;
+    if (tabId) {
+      await markOpened(tabId, url);   // Before navigating: the new page asks immediately
+      await chrome.tabs.update(tabId, { url });
+    } else {
+      const tab = await chrome.tabs.create({ url });
+      await markOpened(tab.id, url);
+    }
+  } else if (tabId) {
+    await markOpened(tabId, null);   // Run stopped (limit hit or nothing ready): a normal tab again
   }
   return out;
 }
 
-// A Submit waiting for its confirmation page, per tab: here, not in the page, which could write its own note
+// Per-tab Submit awaiting its confirmation page. Kept here, not in the page, so a page can't forge one
 async function pendingNotes() { return (await chrome.storage.session.get("pendingSubmits")).pendingSubmits || {}; }
 async function setPending(id, note) {
   const notes = await pendingNotes();
@@ -59,15 +65,14 @@ async function setPending(id, note) {
   await chrome.storage.session.set({ pendingSubmits: notes });
 }
 
-// Real key presses and clicks for dropdowns that ignore scripted events (Greenhouse), through Chrome's debugger on
-// that tab only. Chrome shows "Coco job applications started debugging this browser" while it's attached
+// Trusted input via the debugger (per tab) for dropdowns that ignore scripted events (Greenhouse).
+// Chrome shows its "started debugging this browser" bar while attached.
 const attached = new Set();
 async function attach(tabId) {
   if (attached.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, "1.3");
   attached.add(tabId);
-  // The page acts as focused while Chrome isn't the window in front (you're working elsewhere): dropdowns that open
-  // and close on focus and blur behave as they do for you
+  // Keep the page focused while Chrome is in the background, so focus/blur-driven dropdowns behave
   await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
 }
 async function detach(tabId) {
@@ -99,7 +104,7 @@ async function clickAt(tabId, x, y) {
     await input(tabId, "Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
 }
 
-// Back from a reload for a fix: the tab that was running goes on to the next job
+// After a reload for a fix, the tab that was running moves on to the next job
 chrome.storage.local.get("resumeTab").then(async ({ resumeTab }) => {
   if (resumeTab === undefined) return;
   await chrome.storage.local.remove("resumeTab");
@@ -124,7 +129,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "click": await clickAt(tabId, Number(msg.x), Number(msg.y)); return {};
       case "real-done": await detach(tabId); return {};
       case "pending": await setPending(tabId, msg.note); return {};
-      case "pending?": {   // Within 5 minutes of the click; older notes are dropped
+      case "pending?": {   // Notes expire 5 minutes after the click
         const note = (await pendingNotes())[tabId];
         if (note && Date.now() - note.at < 5 * 60000) return note;
         if (note) await setPending(tabId, null);
@@ -132,7 +137,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case "pending-clear": await setPending(tabId, null); return {};
       case "auto": return { auto: tabId in (await opened()) };
-      case "closed": {   // The posting closed: skipped (if this tab's job is known), then on to the next one
+      case "closed": {   // Skip the closed posting (by its original URL if known), then move on
         const url = (await opened())[tabId] || msg.url;
         await call("POST", "/skip", { url, reason: "the posting is closed" }).catch(() => {});
         return nextJob(tabId);
@@ -140,5 +145,5 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       default: throw new Error("unknown message " + msg.type);
     }
   })().then(data => reply({ ok: true, data }), e => reply({ ok: false, error: String(e.message || e) }));
-  return true;   // Replies after the await
+  return true;   // Keeps the channel open for the async reply
 });

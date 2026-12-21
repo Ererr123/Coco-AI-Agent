@@ -51,6 +51,7 @@ def find_sit_surfaces(
         overlap_right = min(w.right, work_right)
         if overlap_right - overlap_left < max(1, int(mascot_w * 0.5)):
             continue
+        ## Her whole body must fit above the ledge, and a bar hugging the taskbar isn't worth a perch
         if w.top < work_top + min_headroom or w.top >= work_bottom - 40:
             continue
         usable.append(w)
@@ -71,13 +72,13 @@ def pick_perch_spot(
     """Return (x, y) placing Coco seated on surface, clamped to the window/work-area overlap."""
     lo = max(work_left + margin_px, surface.left)
     hi = min(work_left + work_w - mascot_w - margin_px, surface.right - mascot_w)
-    if hi < lo:
+    if hi < lo:   ## Window narrower than her (or off-screen): fall back to the whole work area
         lo = work_left + margin_px
         hi = max(lo, work_left + work_w - mascot_w - margin_px)
-    # Perch toward the right-center of the title bar (away from top-left window menus/tabs)
+    ## Right of centre, clear of the menus and tabs at a title bar's left
     prefer_x = surface.left + int(surface.width * 0.65) - mascot_w // 2
     x = max(lo, min(hi, prefer_x))
-    y = max(work_top, surface.top - mascot_h + seat_offset_px)
+    y = max(work_top, surface.top - mascot_h + seat_offset_px)   ## seat_offset_px: hips sit this far below the window top
     return (int(x), int(y))
 
 
@@ -99,7 +100,7 @@ def taskbar_ledge(
     )
 
 
-# ---------- Isolated Win32 helpers (safe no-ops off Windows) ----------
+## ---------- Win32 helpers: harmless defaults off Windows ----------
 
 if sys.platform == "win32":
     import ctypes
@@ -156,11 +157,12 @@ def enumerate_windows_win32(exclude_hwnd: int = 0) -> list[WindowEdge]:
             cls_buf = ctypes.create_unicode_buffer(64)
             if _user32.GetClassNameW(hwnd, cls_buf, 64) and cls_buf.value in SKIP_CLASSES:
                 return True
-            if _dwmapi:
-                cloaked = ctypes.c_int(0)
-                if _dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0:
-                    if cloaked.value:
-                        return True
+            ## Cloaked: "visible" but not drawn (other virtual desktops, suspended UWP apps)
+            cloaked = ctypes.c_int(0)
+            if _dwmapi and _dwmapi.DwmGetWindowAttribute(
+                hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+            ) == 0 and cloaked.value:
+                return True
             length = _user32.GetWindowTextLengthW(hwnd)
             if length <= 0:
                 return True
@@ -172,7 +174,7 @@ def enumerate_windows_win32(exclude_hwnd: int = 0) -> list[WindowEdge]:
             out.append(WindowEdge(h, buf.value, int(r.left), int(r.top), int(r.right), int(r.bottom)))
         except Exception:
             pass
-        return True
+        return True   ## Always keep enumerating; an exception must not escape the ctypes callback
 
     try:
         _user32.EnumWindows(_WNDENUMPROC(_cb), 0)

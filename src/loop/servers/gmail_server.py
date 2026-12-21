@@ -125,8 +125,8 @@ def extract_body(payload: dict) -> str:
 
 ## ---------- The tools (plain functions, so they can be tested without a server) ----------
 
-## Phase 10 (speed): every token of a result is read at ~150 tokens/s, so summaries are kept short: the
-## sender's name (not the address), a short date, and a 140-character snippet. read_email has the rest.
+## Every result token is read at ~150 tokens/s, so summaries stay short: sender name (not address), a short
+## date and a 140-character snippet. read_email has the rest.
 SNIPPET_CHARS = 140
 DEFAULT_RESULTS = 5
 

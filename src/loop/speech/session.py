@@ -22,8 +22,8 @@ from .speakable import SpeechChunker
 ## A leading filler is allowed: the tail of "Coco" sometimes comes out as "So" ("So stop listening.")
 _COCO = r"(?:(?:hey|hi|ok|okay)[\s,]+)?(?:coco|cocoa|koko)[\s,.!]*"
 _FILLER = r"(?:(?:so|oh|uh|um)[\s,]+)?"
-LISTEN_ON = re.compile(rf"^\W*{_FILLER}(?:{_COCO})?(?:start\s+)?listen(?:ing)?(?:\s+again)?[\s.!]*$", re.I)
-LISTEN_OFF = re.compile(rf"^\W*{_FILLER}(?:{_COCO})?(?:don['’]?t|do\s+not|stop)\s+listen(?:ing)?[\s.!]*$", re.I)
+LISTEN_ON = re.compile(rf"^\W*{_FILLER}(?:{_COCO})?(?:start\s+)?listen(?:ing)?(?:\s+again)?[\s.!]*$", re.IGNORECASE)
+LISTEN_OFF = re.compile(rf"^\W*{_FILLER}(?:{_COCO})?(?:don['’]?t|do\s+not|stop)\s+listen(?:ing)?[\s.!]*$", re.IGNORECASE)
 
 ## What she says when switching (short: it's an acknowledgement, not a reply)
 LISTEN_ON_LINES = ["I'm listening.", "Okay, I'm listening.", "I'm all ears."]

@@ -11,17 +11,17 @@ import random
 import sys
 from dataclasses import dataclass
 
-AWAY_SECONDS = 5 * 60.0       # User idle >= 5 min: she gets comfortable
+AWAY_SECONDS = 5 * 60.0       ## User idle this long: she settles in
 try:
-    BORED_SECONDS = max(1.0, float(os.environ.get("COCO_ROAM_S", "90.0")))
+    BORED_SECONDS = max(1.0, float(os.environ.get("COCO_ROAM_S", "90.0")))   ## Standing still this long: bored or roams
 except ValueError:
-    BORED_SECONDS = 90.0      # Mascot standing still >= 90 s: bored or takes a short walk
-BORED_HOLD_S = 8.0            # How long a bored state stays active instead of flashing one frame
-# Composed Walk stride: 0.61 m/step * 1.67 steps/s = 1.02 m/s.
-# At timeScale=0.65 (~0.66 m/s) in a 260x580 mascot (~323 px/m), ~214 px/s matches feet to desktop motion.
+    BORED_SECONDS = 90.0
+BORED_HOLD_S = 8.0            ## Bored lasts this long, not one frame
+## Composed Walk covers 0.61 m/step * 1.67 steps/s = 1.02 m/s. At timeScale 0.65 (~0.66 m/s) and ~323 px/m
+## in the 260x580 mascot, 214 px/s keeps her feet planted against the desktop.
 WALK_TIME_SCALE = 0.65
 WALK_SPEED_PX_S = 214.0
-MARGIN_PX = 24                # Stay this far from work-area edges
+MARGIN_PX = 24                ## Gap kept from the work-area edges
 MASCOT_WIDTH = 340
 MASCOT_HEIGHT = 480
 
@@ -38,17 +38,17 @@ class Observation:
     idle_s: float = 0.0
     dragging: bool = False
     fullscreen: bool = False
-    window_x: int | None = None   # Actual window X during/after a drag
+    window_x: int | None = None   ## Real window X during/after a drag (the user moved it, not the brain)
     now: float = 0.0
 
 
 @dataclass
 class Decision:
-    state: str          # "idle", "walk", "bored", "away", "dragged", "hidden"
+    state: str          ## "idle", "walk", "bored", "away", "dragged", "hidden"
     x: int
     y: int
-    facing: str         # "front", "left", "right"
-    gaze: tuple[float, float]   # Normalized head/eye target relative to mascot (-1..1, -1..1)
+    facing: str         ## "front", "left", "right"
+    gaze: tuple[float, float]   ## (x, y) in -1..1 from her head; +y is up (screen y flipped)
     visible: bool
 
 
@@ -87,21 +87,23 @@ class MascotBrain:
 
     def _gaze_toward(self, obs: Observation) -> tuple[float, float]:
         cx = self.x + self.width * 0.5
-        cy = self.y + self.height * 0.25   # Approximate head height
+        cy = self.y + self.height * 0.25   ## Roughly her head
         dx = (obs.mouse_x - cx) / max(1.0, obs.screen_w * 0.35)
         dy = -(obs.mouse_y - cy) / max(1.0, obs.screen_h * 0.35)
         return (round(max(-1.0, min(1.0, dx)), 3), round(max(-1.0, min(1.0, dy)), 3))
 
+    def _decide(self, facing: str, gaze: tuple[float, float], *, y: float | None = None,
+                visible: bool = True) -> Decision:
+        return Decision(self.state, int(round(self.x)), int(round(self.y if y is None else y)), facing, gaze, visible)
+
     def step(self, obs: Observation, dt: float) -> Decision:
-        dt = max(0.0, min(float(dt), 0.25))
+        dt = max(0.0, min(float(dt), 0.25))   ## A stalled frame must not teleport her
         floor_y = float(max(obs.work_top, obs.taskbar_y - self.height))
 
-        # Hide cleanly when a fullscreen game or video is in front
         if obs.fullscreen:
             self.state = "hidden"
-            return Decision("hidden", int(round(self.x)), int(round(floor_y)), "front", (0.0, 0.0), False)
+            return self._decide("front", (0.0, 0.0), y=floor_y, visible=False)
 
-        # Dragged: goes limp, stops any walk, tracks real drop X
         if obs.dragging:
             self._was_dragging = True
             self.state = "dragged"
@@ -110,14 +112,12 @@ class MascotBrain:
             if obs.window_x is not None:
                 self.x = float(obs.window_x)
             self.next_roam_at = obs.now + self.rng.uniform(25.0, 45.0)
-            return Decision("dragged", int(round(self.x)), int(round(self.y)), "front", (0.0, 0.0), True)
+            return self._decide("front", (0.0, 0.0))
 
-        if self._was_dragging:
+        if self._was_dragging:   ## Just dropped: keep the drop X; y snaps to the floor below
             self._was_dragging = False
             if obs.window_x is not None:
                 self.x = float(obs.window_x)
-            self.x = self._clamp_x(self.x, obs)
-            self.y = floor_y
             self.state = "idle"
             self.facing = "front"
             self.next_roam_at = obs.now + self.rng.uniform(35.0, 65.0)
@@ -127,28 +127,25 @@ class MascotBrain:
         if self.target_x is not None:
             self.target_x = self._clamp_x(self.target_x, obs)
 
-        # User away for a long while: she settles in and stops roaming
         if obs.idle_s >= AWAY_SECONDS:
             self._was_away = True
             self.state = "away"
             self.target_x = None
             self.bored_until = 0.0
             self.facing = "front"
-            return Decision("away", int(round(self.x)), int(round(self.y)), "front", (0.0, -0.05), True)
+            return self._decide("front", (0.0, -0.05))
 
         if self._was_away:
             self._was_away = False
             self.next_roam_at = obs.now + self.rng.uniform(35.0, 65.0)
 
-        # Schedule first roam once
-        if self.next_roam_at <= 0.0:
+        if self.next_roam_at <= 0.0:   ## First step: schedule the first roam
             self.next_roam_at = obs.now + BORED_SECONDS
 
-        # Active walk toward target_x
         if self.target_x is not None:
             diff = self.target_x - self.x
             step_dist = WALK_SPEED_PX_S * dt
-            if abs(diff) <= step_dist + 1.0:
+            if abs(diff) <= step_dist + 1.0:   ## Arrives this frame: land exactly, no overshoot jitter
                 self.x = self._clamp_x(self.target_x, obs)
                 self.target_x = None
                 self.state = "idle"
@@ -159,16 +156,15 @@ class MascotBrain:
                 self.x = self._clamp_x(self.x + direction * step_dist, obs)
                 self.state = "walk"
                 self.facing = "right" if direction > 0 else "left"
-                return Decision("walk", int(round(self.x)), int(round(self.y)), self.facing, self._gaze_toward(obs), True)
+                return self._decide(self.facing, self._gaze_toward(obs))
 
-        # Hold bored state for BORED_HOLD_S instead of dropping back to idle on the next frame
         if obs.now < self.bored_until:
             self.state = "bored"
             self.facing = "front"
         elif obs.now >= self.next_roam_at:
             lo, hi = self._bounds_x(obs)
             dest = self.rng.uniform(lo, hi)
-            if abs(dest - self.x) < 120.0:
+            if abs(dest - self.x) < 120.0:   ## Too short to be worth a walk: fidget instead
                 self.state = "bored"
                 self.bored_until = obs.now + BORED_HOLD_S
                 self.next_roam_at = obs.now + self.rng.uniform(25.0, 45.0)
@@ -180,10 +176,10 @@ class MascotBrain:
             self.state = "idle"
             self.facing = "front"
 
-        return Decision(self.state, int(round(self.x)), int(round(self.y)), self.facing, self._gaze_toward(obs), True)
+        return self._decide(self.facing, self._gaze_toward(obs))
 
 
-# ---------- Windows helpers (module-level ctypes structs, safe no-ops off Windows) ----------
+## ---------- Win32 helpers: harmless defaults off Windows ----------
 
 if sys.platform == "win32":
     import ctypes
@@ -206,7 +202,7 @@ if sys.platform == "win32":
     class _LASTINPUTINFO(ctypes.Structure):
         _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint32)]
 
-    # Private WinDLL handles so argtypes/restype never mutate the shared ctypes.windll cache used by pywebview.
+    ## Private WinDLL handles: setting argtypes on the shared ctypes.windll would change them for pywebview too
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _kernel32.GetTickCount.restype = ctypes.c_uint32
@@ -230,15 +226,17 @@ else:
     _user32 = None
     _kernel32 = None
 
+_MONITOR_DEFAULTTONEAREST = 2
+_WORK_AREA_FALLBACK = (0, 0, 1920, 1032)
+
 
 def get_work_area(hwnd: int | None = None) -> tuple[int, int, int, int]:
     """Return (work_left, work_top, work_width, work_height) for hwnd's monitor, or primary screen."""
     if not _user32:
-        return (0, 0, 1920, 1032)
+        return _WORK_AREA_FALLBACK
     try:
         if hwnd:
-            MONITOR_DEFAULTTONEAREST = 2
-            hmon = _user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+            hmon = _user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONEAREST)
             if hmon:
                 mi = _MONITORINFO()
                 mi.cbSize = ctypes.sizeof(_MONITORINFO)
@@ -251,7 +249,7 @@ def get_work_area(hwnd: int | None = None) -> tuple[int, int, int, int]:
             return (int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top))
     except Exception:
         pass
-    return (0, 0, 1920, 1032)
+    return _WORK_AREA_FALLBACK
 
 
 def get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -276,14 +274,15 @@ def is_foreground_fullscreen(exclude_hwnd: int = 0) -> bool:
         if not fg or (exclude_hwnd and int(fg) == exclude_hwnd):
             return False
         cls_buf = ctypes.create_unicode_buffer(64)
-        if _user32.GetClassNameW(fg, cls_buf, 64):
-            if cls_buf.value in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
-                return False
+        if (
+            _user32.GetClassNameW(fg, cls_buf, 64)
+            and cls_buf.value in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+        ):   ## The desktop and taskbar span the monitor too, but aren't fullscreen apps
+            return False
         r = _RECT()
         if not _user32.GetWindowRect(fg, ctypes.byref(r)):
             return False
-        MONITOR_DEFAULTTONEAREST = 2
-        hmon = _user32.MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)
+        hmon = _user32.MonitorFromWindow(fg, _MONITOR_DEFAULTTONEAREST)
         if not hmon:
             return False
         mi = _MONITORINFO()
@@ -318,7 +317,7 @@ def get_idle_seconds() -> float:
         lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
         if not _user32.GetLastInputInfo(ctypes.byref(lii)):
             return 0.0
-        millis = (_kernel32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF
+        millis = (_kernel32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF   ## Both wrap at 2^32 ms (~49.7 days)
         return max(0.0, millis / 1000.0)
     except Exception:
         return 0.0

@@ -1,10 +1,8 @@
-// Her body animation clips (docs/coco-movement-plan.md, stage 1): Mixamo FBX files the user downloads into the
-// git-ignored ui/avatar/anims/ folder (Mixamo's terms don't allow sharing the raw files, so they never go in
-// the repo). Each clip is moved onto her VRM bones when the page loads; avatar.js plays them.
+// Her body clips (docs/coco-movement-plan.md): Mixamo FBX files in the git-ignored ui/avatar/anims/ (Mixamo's terms
+// forbid sharing them), retargeted onto her VRM bones at page load. avatar.js plays them.
 //
-// A clip's role comes from its file name: a "role - " or "role_" prefix if there is one ("talk - Explaining.fbx"),
-// else a word in Mixamo's own name ("Breathing Idle.fbx" is an idle). fidget: a one-off move while idle. pose
-// (one-frame poses), lean and drag (dangling, falling, landing) are kept for later stages.
+// Role from the file name: a "role - " or "role_" prefix ("talk - Explaining.fbx"), else a word in Mixamo's name
+// ("Breathing Idle.fbx" is an idle). fidget: a one-off move while idle.
 
 export const ROLES = ["idle", "fidget", "talk", "think", "listen", "walk", "point", "sit", "lean", "react", "pose", "drag"];
 // Most specific first: "Sitting Idle" sits, "Thoughtful Head Nod" thinks
@@ -15,12 +13,12 @@ const WORDS = [["sit", /\bsit/], ["walk", /walk/], ["point", /point/], ["think",
 export function roleOf(url) {
   const name = decodeURIComponent(String(url).split("/").pop()).replace(/\.(fbx|vrma)$/i, "").toLowerCase();
   const prefix = name.match(/^([a-z]+)(?:\s+-\s+|_)/);
-  if (prefix) return ROLES.includes(prefix[1]) ? prefix[1] : null;   // Labelled: the label wins, even over "Idle" in the name
+  if (prefix) return ROLES.includes(prefix[1]) ? prefix[1] : null;   // A prefix wins, even over "Idle" in the name
   for (const [role, re] of WORDS) if (re.test(name)) return role;
-  return null;   // Not used until it's named for a role
+  return null;
 }
 
-// Mixamo's bone names to VRM's (the mapping three-vrm's own Mixamo example uses)
+// Mixamo bone -> VRM bone (as in three-vrm's Mixamo example)
 const RIG = {
   mixamorigHips: "hips", mixamorigSpine: "spine", mixamorigSpine1: "chest", mixamorigSpine2: "upperChest",
   mixamorigNeck: "neck", mixamorigHead: "head",
@@ -54,33 +52,31 @@ const RIG = {
   mixamorigRightToeBase: "rightToes",
 };
 
-// Her hips and legs: left out of a clip laid over another (upperBody), so a gesture never moves her feet or her height
+// Dropped from upperBody clips, so a layered gesture never moves her feet or height
 const LOWER = new Set(["hips", "leftUpperLeg", "rightUpperLeg", "leftLowerLeg", "rightLowerLeg", "leftFoot", "rightFoot",
                        "leftToes", "rightToes"]);
 
-// Mixamo's mannequin is slim; her coat flares at the hips, so hanging hands ended up inside it. Every clip holds her
-// upper arms this much further out (about the body's forward axis, so in front view). Baked into the keyframes, so a
-// held clip can't stack it up. 5 degrees clears the coat in her calm idles; 7 looked like a stiff A-pose. A stopgap
-// for this coat: lower it or drop it once the coat's flare is narrowed in VRoid.
+// Mixamo's mannequin is slimmer than her flared coat, so hanging hands sank into it. Upper arms are rolled out this
+// much about the forward axis, baked into keys so held clips can't stack it. 5 deg clears the coat; 7 read as an
+// A-pose. Stopgap: drop it once the coat's flare is narrowed in VRoid.
 const ARM_OUT = 5 * Math.PI / 180;
+const ARM_SIDE = { leftUpperArm: 1, rightUpperArm: -1 };
 
-// A Mixamo FBX as a clip for this VRM: each bone's motion re-expressed against her rest pose, the hips' movement
-// scaled to her height. VRM 0.x models face the other way (rotateVRM0), so their x and z flip.
-// upperBody: only her spine, head and arms. Every Mixamo clip stands in its own stance at its own height, so a
-// whole-body gesture blended over her idle slid her feet up to 35 cm and dropped her hips up to 6 cm as it came in.
+// A Mixamo FBX retargeted to this VRM: rotations re-expressed against her rest pose, hip motion scaled to her height.
+// VRM 0.x faces -z (rotateVRM0), so x and z flip. upperBody: spine, head and arms only; whole-body gestures blended
+// over an idle slid her feet up to 35 cm. inPlace: no horizontal root motion.
 export async function loadMixamoClip(T, url, vrm, { upperBody = false, inPlace = false } = {}) {
   const asset = await new T.FBXLoader().loadAsync(url);
   return retargetMixamo(T, asset, vrm, decodeURIComponent(url.split("/").pop()), { upperBody, inPlace });
 }
 
-// asset: what FBXLoader made of a Mixamo file (its bones, and its clip in .animations)
+// asset: FBXLoader output (bones, plus the clip in .animations)
 export function retargetMixamo(T, asset, vrm, name, { upperBody = false, inPlace = false } = {}) {
   const clip = T.AnimationClip.findByName(asset.animations, "mixamo.com") || asset.animations[0];
   if (!clip) throw new Error(`no animation in ${name}`);
   const restInverse = new T.Quaternion(), parentRest = new T.Quaternion(), q = new T.Quaternion(), v = new T.Vector3();
   const vrm0 = vrm.meta && vrm.meta.metaVersion === "0";
-  // The hips' movement is copied only from an upright file (Mixamo's are Y-up, in centimetres): from one stored
-  // another way round it would throw her across the room, so there only the rotations are used
+  // Hip translation only from Y-up files (Mixamo's, in cm); any other axis would fling her, so those get rotations only
   const hipsNode = asset.getObjectByName("mixamorigHips");
   const rest = hipsNode ? hipsNode.position : null;
   const upright = !!rest && rest.y > 0 && rest.y >= 0.9 * rest.length();
@@ -90,14 +86,15 @@ export function retargetMixamo(T, asset, vrm, name, { upperBody = false, inPlace
   const tracks = [], out = new T.Quaternion(), forward = new T.Vector3(0, 0, 1);
   for (const track of clip.tracks) {
     const [rigName, property] = track.name.split(".");
-    const node = vrm.humanoid.getNormalizedBoneNode(RIG[rigName]);
+    const boneName = RIG[rigName];
+    const node = vrm.humanoid.getNormalizedBoneNode(boneName);
     const rig = asset.getObjectByName(rigName);
-    if (!node || !rig || (upperBody && LOWER.has(RIG[rigName]))) continue;
+    if (!node || !rig || (upperBody && LOWER.has(boneName))) continue;
     rig.getWorldQuaternion(restInverse).invert();
     rig.parent.getWorldQuaternion(parentRest);
     if (track instanceof T.QuaternionKeyframeTrack) {
       const values = track.values.slice();
-      const side = { leftUpperArm: 1, rightUpperArm: -1 }[RIG[rigName]];   // Her left is +x; outward is +z for it
+      const side = ARM_SIDE[boneName];   // Her left is +x; outward is +z for it
       if (side) out.setFromAxisAngle(forward, side * ARM_OUT);
       for (let i = 0; i < values.length; i += 4) {
         q.fromArray(values, i).premultiply(parentRest).multiply(restInverse);
@@ -106,8 +103,8 @@ export function retargetMixamo(T, asset, vrm, name, { upperBody = false, inPlace
       }
       tracks.push(new T.QuaternionKeyframeTrack(`${node.name}.${property}`, track.times,
                                                 vrm0 ? values.map((x, i) => (i % 2 === 0 ? -x : x)) : values));
-    } else if (upright && track instanceof T.VectorKeyframeTrack && RIG[rigName] === "hips" && property === "position") {
-      // Zero horizontal root motion (x, z) for inPlace clips (e.g. walk loops) while keeping vertical bob (y)
+    } else if (upright && track instanceof T.VectorKeyframeTrack && boneName === "hips" && property === "position") {
+      // inPlace zeroes x/z root motion but keeps the vertical bob (y)
       tracks.push(new T.VectorKeyframeTrack(`${node.name}.${property}`, track.times,
                                             track.values.map((x, i) => {
                                               if (inPlace && i % 3 !== 1) return 0;
@@ -119,28 +116,25 @@ export function retargetMixamo(T, asset, vrm, name, { upperBody = false, inPlace
   return new T.AnimationClip(name, clip.duration, tracks);
 }
 
-// Mixamo turns the palm up or down at the hand alone. Her model has no twist bones, so all of that turn landed where
-// the glove meets the sleeve: at 80 to 130 degrees the wrist pinched flat. Half of each hand's turn about her forearm
-// moves to the forearm. The hand ends exactly where it was, facing the same way (fingers included), and the forearm
-// points where it did, so the elbow bend doesn't change: the forearm only rolls about its own length.
+// Mixamo rolls the palm at the hand alone; with no twist bones the wrist pinched flat at 80-130 deg. Half of each
+// hand's roll about the forearm axis moves to the forearm. The hand's final pose and the elbow bend are unchanged.
 function splitTwist(T, vrm, tracks) {
   const q = new T.Quaternion(), prev = new T.Quaternion(), half = new T.Quaternion(), f = new T.Quaternion();
   for (const side of ["left", "right"]) {
     const fore = vrm.humanoid.getNormalizedBoneNode(side + "LowerArm"), hand = vrm.humanoid.getNormalizedBoneNode(side + "Hand");
     const h = fore && hand ? tracks.findIndex(t => t.name === `${hand.name}.quaternion`) : -1;
     if (h < 0 || !hand.position.lengthSq()) continue;   // No forearm length, no axis to turn about
-    // Along her forearm, in its own frame and the hand's (normalized bones rest unrotated)
+    // Forearm axis; same in forearm and hand frames since normalized bones rest unrotated
     const axis = hand.position.clone().normalize();
     const fi = tracks.findIndex(t => t.name === `${fore.name}.quaternion`);
     const handAt = tracks[h].createInterpolant(), forearmAt = fi >= 0 ? tracks[fi].createInterpolant() : null;
-    // Every key of either track, so a forearm key the hand doesn't have isn't lost
+    // Union of both tracks' keys
     const times = Float32Array.from(new Set([...tracks[h].times, ...(fi >= 0 ? tracks[fi].times : [])])).sort();
     const hv = new Float32Array(times.length * 4), fv = new Float32Array(times.length * 4);
     let last = 0;
     for (let i = 0; i < times.length; i++) {
       q.fromArray(handAt.evaluate(times[i]));
-      // The shorter way round at the first key, then each key on the same side as the last, and the angle unwrapped:
-      // a turn passing 180 degrees carries on instead of snapping back the other way
+      // Keep quaternions in one hemisphere and unwrap the angle, so a roll past 180 deg carries on instead of snapping back
       if (i === 0 ? q.w < 0 : q.dot(prev) < 0) q.set(-q.x, -q.y, -q.z, -q.w);
       prev.copy(q);
       let a = Math.atan2(q.x * axis.x + q.y * axis.y + q.z * axis.z, q.w);   // Half its turn about the axis
@@ -156,8 +150,8 @@ function splitTwist(T, vrm, tracks) {
   }
 }
 
-// Every clip in urls that has a role (of roles, if given), grouped by role. One that fails to load is skipped
-// (and logged), so a bad download never stops her drawing. upper: roles laid over another clip, loaded upper body only.
+// Clips grouped by role (filtered to roles, if given). A failed load is logged and skipped so a bad file never blocks
+// her. upper / inPlace: roles loaded with those options.
 export async function loadClips(T, urls, vrm, roles = null, upper = [], inPlace = []) {
   const byRole = {};
   await Promise.all((urls || []).map(async url => {

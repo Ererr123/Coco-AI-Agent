@@ -15,8 +15,8 @@ The worker sees only WORKER_SERVERS' tools, and Coco doesn't see those (agent.to
 loop gets the read tools only.
 """
 import json
-import sys
 import re
+import sys
 import time
 
 import openai
@@ -49,12 +49,12 @@ When you have read enough, write your final message in two parts:
 2. Then a line starting with "ANSWER:", followed by the answer for the user: plain sentences, complete but short (at most about 120 words), naming the files and functions involved, no code blocks unless the question asks for code. It must agree with your working."""
 
 
-
 def _check_stop() -> None:
     """The window's stop button reaches her coder too, between its steps (agent.check_stop; nothing in the console)."""
     agent = sys.modules.get("agent")
     if agent is not None:
         agent.check_stop()
+
 
 def schema(workspaces: str) -> dict:
     return {"type": "function", "function": {
@@ -91,7 +91,7 @@ def run(raw_args: str, host, client, model: str) -> tuple[str, bool, dict]:
     for step in range(MAX_STEPS + 1):
         _check_stop()
         last = step == MAX_STEPS
-        kwargs = dict(model=model, messages=messages, temperature=TEMPERATURE, max_tokens=MAX_ANSWER_TOKENS)
+        kwargs = {"model": model, "messages": messages, "temperature": TEMPERATURE, "max_tokens": MAX_ANSWER_TOKENS}
         if not last:
             kwargs.update(tools=tools, tool_choice="auto")
         else:
@@ -99,9 +99,9 @@ def run(raw_args: str, host, client, model: str) -> tuple[str, bool, dict]:
         try:
             r = client.chat.completions.create(**kwargs)
         except openai.APIError as e:
-            ## Seen 3 times in 18 runs (2026-12-12): the model looped inside one tool call's arguments until
-            ## max_tokens, and llama-server refused the cut-off JSON with a 500. One more go without tools, so
-            ## Coco gets an answer from what was read instead of her whole turn failing
+            ## The model can loop inside one tool call's arguments until max_tokens, and llama-server then refuses
+            ## the cut-off JSON with a 500. One more go without tools, so Coco gets an answer from what was
+            ## read instead of her whole turn failing
             stats.setdefault("errors", []).append(str(e)[:200])
             if last:
                 break
@@ -151,20 +151,20 @@ def run(raw_args: str, host, client, model: str) -> tuple[str, bool, dict]:
     if not answer:
         return "The coding helper couldn't find an answer in the code.", False, stats
     looked = any(t == "read_code" for t in stats["tools"])
-    ## Step 2: framed as "the helper's answer", she reacted to it like news ("So it's... Clever.") and dropped
-    ## facts. Say plainly that the user hasn't seen it and it's hers to tell.
+    ## Framed as "the helper's answer", she reacted to it like news ("So it's... Clever.") and dropped facts,
+    ## so say plainly that the user hasn't seen it and it's hers to tell
     return ((f"The coding helper read the code{'' if looked else ' (no, it did not read any file: treat this as unchecked)'}. "
              "The user hasn't seen this answer: tell it to them now, keeping every fact, file and function name. "
              f"Your own words are fine.\n\n{answer}"), True, stats)
 
 
-## ---------- Changing code (step 4) ----------
+## ---------- Changing code ----------
 
 CHANGE_STEPS = 30                  ## Tool rounds: read, edit, run the tests, fix, run them again...
 CHANGE_TOKENS = 2500               ## Per step: an edit carries code
 SUMMARY_MARK = "SUMMARY:"
-TEST_COMMAND = re.compile(r"\b(pytest|py\.test|unittest|npm\s+(run\s+)?test)\b", re.I)
-EXIT_CODE = re.compile(r"^exit code: (-?\d+)$", re.M)
+TEST_COMMAND = re.compile(r"\b(pytest|py\.test|unittest|npm\s+(run\s+)?test)\b", re.IGNORECASE)
+EXIT_CODE = re.compile(r"^exit code: (-?\d+)$", re.MULTILINE)
 
 CHANGE_SYSTEM = """You make a change to a code project on the user's computer, using the tools.
 
@@ -198,7 +198,7 @@ approve = console_approve
 
 
 def describe(name: str, args: dict) -> tuple[str, str]:
-    ## (kind, details) for the approval prompt: the exact change or command, nothing summarised
+    """(kind, details) for the approval prompt: the exact change or command, nothing summarised."""
     if name == "edit_code":
         return (f"edit {args.get('path')}",
                 f"Replace:\n{args.get('old_text', '')}\n\nWith:\n{args.get('new_text', '')}")
@@ -223,7 +223,7 @@ def task_schema(workspaces: str) -> dict:
 
 
 def plain(text: str) -> str:
-    ## A control tool's own text, without the "written by someone else" label the host puts on this server's results
+    """A control tool's own text, without the "written by someone else" label the host puts on this server's results."""
     return text.removeprefix(UNTRUSTED_LABEL).strip()
 
 
@@ -260,7 +260,7 @@ def run_change(raw_args: str, host, client, model: str, approver=None) -> tuple[
     for step in range(CHANGE_STEPS + 1):
         _check_stop()
         last = step == CHANGE_STEPS
-        kwargs = dict(model=model, messages=messages, temperature=TEMPERATURE, max_tokens=CHANGE_TOKENS)
+        kwargs = {"model": model, "messages": messages, "temperature": TEMPERATURE, "max_tokens": CHANGE_TOKENS}
         if not last:
             kwargs.update(tools=tools, tool_choice="auto")
         else:
@@ -290,8 +290,8 @@ def run_change(raw_args: str, host, client, model: str, approver=None) -> tuple[
             text = (m.content or "").strip()
             summary = text.rsplit(SUMMARY_MARK, 1)[-1].strip() if SUMMARY_MARK in text else text
             break
-        for c in calls:
-            if workspace:
+        if workspace:
+            for c in calls:
                 try:
                     a = json.loads(c.function.arguments or "{}")
                 except json.JSONDecodeError:

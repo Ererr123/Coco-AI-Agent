@@ -74,7 +74,11 @@ def kind_of(name: str, head: bytes) -> str | None:
 
 
 def size_text(n: int) -> str:
-    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.0f} KB"
+    return f"{n / 1024 / 1024:.1f} MB"
 
 
 def thumbnail(path: Path) -> str | None:
@@ -186,11 +190,11 @@ class Tray:
                     continue
                 shown = text[:max(budget, 0)]
                 budget -= len(shown)
-                cut = (f"\n[Cut here: only the first {len(shown):,} of {len(text):,} characters fit.]"
-                       if len(shown) < len(text) else "")
                 if not shown:
                     lines.append(f'File "{a.name}"{where}: too much text already attached for this one to fit.')
                     continue
+                cut = (f"\n[Cut here: only the first {len(shown):,} of {len(text):,} characters fit.]"
+                       if len(shown) < len(text) else "")
                 lines.append(f'--- File "{a.name}"{where} ---\n{shown}{cut}\n--- End of "{a.name}" ---')
         return "\n\n".join(lines), [a.chip(self.folder) for a in items]
 

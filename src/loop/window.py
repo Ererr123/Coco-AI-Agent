@@ -157,7 +157,7 @@ class Core:
             return []
         args = [str(a) for a in spec.get("args", [])]
         found = []
-        for flag, value in zip(args, args[1:]):
+        for flag, value in zip(args, args[1:], strict=False):
             name, _, path = value.partition("=")
             if flag == "--workspace" and name and path and Path(path).is_dir():
                 found.append({"name": name, "path": str(Path(path).resolve())})
@@ -337,7 +337,7 @@ class Core:
         import job_tracker
         try:
             desk = self._desk()
-            queue_rows, log = desk.queue(), desk.log()
+            queue_rows, _log = desk.queue(), desk.log()
             status, nxt = desk.status(), desk.next_job()
             p = desk.profile()
             key = job_apply_server.token_for(desk.data)
@@ -514,7 +514,7 @@ class Core:
 class Api:
     """What the page can call: window.pywebview.api.<name>(...). Underscored attributes stay hidden from it."""
 
-    def __init__(self, app: "App"):
+    def __init__(self, app: App):
         self._app = app
 
     def hello(self):
@@ -736,22 +736,21 @@ class App:
         voice, was_open = self.core.voice, False
         tracks: queue.SimpleQueue = queue.SimpleQueue()
         track_active = False
+        no_update = object()
 
         if voice and getattr(voice, "speaker", None):
             voice.speaker.on_track = tracks.put
 
         while voice and not self.core.stopping.is_set():
             target = self.mascot if self.mascot_mode else self.main
-            # Drain queued tracks so the latest sentence or stop(None) always wins
-            latest = None
-            has_update = False
+            ## Only the newest track matters: the latest sentence, or stop's None
+            latest = no_update
             while True:
                 try:
                     latest = tracks.get_nowait()
-                    has_update = True
                 except queue.Empty:
                     break
-            if has_update:
+            if latest is not no_update:
                 if latest is None:
                     track_active = False
                     self._js(target, "coco.mouthTrack(null)")
@@ -770,6 +769,15 @@ class App:
             was_open = speaking
             time.sleep(MOUTH_S if speaking else SPEAKING_POLL_S)
 
+    def _mascot_hwnd(self) -> int:
+        """The mascot window's handle while she's on the desktop, else 0."""
+        if not self.mascot_mode or self.mascot is None:
+            return 0
+        try:
+            return int(self.mascot.native.Handle.ToInt64())
+        except Exception:
+            return 0
+
     def _mascot_loop(self) -> None:
         """Stage 4 roaming mascot: tracks mouse gaze and walks along the taskbar only while minimized to mascot."""
         import mascot_brain as mb
@@ -783,7 +791,7 @@ class App:
         last_visible = True
         last_state = "idle"
         while not self.core.stopping.is_set():
-            if not getattr(self, "mascot_mode", False) or self.mascot is None:
+            if not self.mascot_mode or self.mascot is None:
                 last_t = time.monotonic()
                 hwnd = 0
                 last_pos = (None, None)
@@ -793,9 +801,8 @@ class App:
                 time.sleep(0.25)
                 continue
             if not hwnd:
-                try:
-                    hwnd = int(self.mascot.native.Handle.ToInt64())
-                except Exception:
+                hwnd = self._mascot_hwnd()
+                if not hwnd:
                     time.sleep(0.25)
                     continue
             rect = mb.get_window_rect(hwnd)
@@ -809,14 +816,15 @@ class App:
             last_t = now
             mx, my = mb.get_cursor_pos()
             work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
-            # Detect an external drag when the real window moved since our last SetWindowPos
+            ## The window is somewhere we didn't put it: the user is dragging her
             external_move = False
             window_x = None
-            if rect and last_pos[0] is not None:
-                if abs(rect[0] - last_pos[0]) > 2 or abs(rect[1] - last_pos[1]) > 2:
-                    external_move = True
-                    window_x = rect[0]
-                    last_pos = (rect[0], rect[1])
+            if rect and last_pos[0] is not None and (
+                abs(rect[0] - last_pos[0]) > 2 or abs(rect[1] - last_pos[1]) > 2
+            ):
+                external_move = True
+                window_x = rect[0]
+                last_pos = (rect[0], rect[1])
             obs = mb.Observation(
                 screen_w=work_w,
                 screen_h=work_h,
@@ -841,17 +849,15 @@ class App:
                         self.mascot.hide()
                 except Exception:
                     pass
-            if (dec.x, dec.y) != last_pos and dec.visible:
-                if mb.move_window(hwnd, dec.x, dec.y):
-                    last_pos = (dec.x, dec.y)
+            if (dec.x, dec.y) != last_pos and dec.visible and mb.move_window(hwnd, dec.x, dec.y):
+                last_pos = (dec.x, dec.y)
             motion = (dec.state, dec.facing)
             if motion != last_motion:
                 last_motion = motion
                 wdir = dec.facing if dec.state == "walk" else None
                 self._js(self.mascot, f"coco.walk({json.dumps(wdir)})")
             if dec.state != last_state:
-                prev_state = last_state
-                last_state = dec.state
+                prev_state, last_state = last_state, dec.state
                 if dec.state == "away":
                     self._js(self.mascot, 'coco.sit("hands resting")')
                 elif prev_state == "away":
@@ -865,18 +871,15 @@ class App:
 
     def point_at_screen(self, target_x: int, target_y: int) -> bool:
         """Aim Coco's pointing clip and gaze toward a screen pixel coordinate in mascot mode."""
-        if not getattr(self, "mascot_mode", False) or self.mascot is None:
+        hwnd = self._mascot_hwnd()
+        if not hwnd:
             return False
         import mascot_brain as mb
         import screen_point as sp
-        try:
-            hwnd = int(self.mascot.native.Handle.ToInt64())
-        except Exception:
-            return False
         rect = mb.get_window_rect(hwnd)
         if not rect:
             return False
-        work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
+        _, _, work_w, work_h = mb.get_work_area(hwnd)
         mw, mh = self._mascot_size
         dx, dy, dz = sp.aim_vector_from_screen(
             target_x, target_y, rect[0], rect[1], mw, mh, work_w, work_h
@@ -886,14 +889,11 @@ class App:
 
     def perch_on_window(self, seat_offset_px: int = 120) -> bool:
         """Sit Coco on the frontmost suitable window title bar, or the taskbar edge."""
-        if not getattr(self, "mascot_mode", False) or self.mascot is None:
+        hwnd = self._mascot_hwnd()
+        if not hwnd:
             return False
         import mascot_brain as mb
         import window_edges as we
-        try:
-            hwnd = int(self.mascot.native.Handle.ToInt64())
-        except Exception:
-            return False
         work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
         mw, mh = self._mascot_size
         wins = we.enumerate_windows_win32(exclude_hwnd=hwnd)
@@ -914,7 +914,7 @@ class App:
     def _js(self, w, call: str) -> None:
         if w is not None and w.events.loaded.is_set():
             try:
-                w.evaluate_js(f"window.coco && {call.split('(')[0]} && {call}")
+                w.evaluate_js(f"window.coco && {call.split('(')[0]} && {call}")   ## Skipped if the page lacks that function
             except Exception:
                 pass
 

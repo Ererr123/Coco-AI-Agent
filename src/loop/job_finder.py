@@ -26,7 +26,7 @@ import tempfile
 import time
 import urllib.request
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "job_data"
@@ -50,9 +50,9 @@ FILLABLE = {"greenhouse", "lever", "ashby"}
 ## Titles that go with the AI resume. Checked before the list's category: "Data Engineer" is filed under
 ## AI/ML/Data but is closer to the SWE resume (SQL, APIs, pipelines)
 AI_TITLE = re.compile(r"\b(ai|ml|machine learning|deep learning|artificial intelligence|llm|nlp|genai|generative"
-                      r"|computer vision|data scien\w*|applied scien\w*|research (engineer|scientist)|mlops)\b", re.I)
+                      r"|computer vision|data scien\w*|applied scien\w*|research (engineer|scientist)|mlops)\b", re.IGNORECASE)
 SWE_TITLE = re.compile(r"\b(data engineer\w*|software|backend|back-end|frontend|front-end|full[- ]?stack|web|mobile"
-                       r"|ios|android|devops|platform|infrastructure|site reliability|sre)\b", re.I)
+                       r"|ios|android|devops|platform|infrastructure|site reliability|sre)\b", re.IGNORECASE)
 
 
 def load_profile(path: Path = DATA / "profile.md") -> dict[str, str]:
@@ -149,7 +149,7 @@ def why_not(job: dict, profile: dict, now: float) -> str | None:
         return "too old"
     title = job.get("title", "")
     for word in items(profile.get("skip_titles")):
-        if re.search(rf"\b{re.escape(word)}\b", title, re.I):
+        if re.search(rf"\b{re.escape(word)}\b", title, re.IGNORECASE):
             return f"title has '{word}'"
     degrees = job.get("degrees") or []
     if degrees and all(d == "PhD" for d in degrees):
@@ -162,9 +162,9 @@ def why_not(job: dict, profile: dict, now: float) -> str | None:
     if job.get("sponsorship") == "Does Not Offer Sponsorship" and profile.get("need_sponsorship_now", "").lower() == "yes":
         return "no sponsorship"
     places = items(profile.get("locations"))
-    if places and "any" not in {p.lower() for p in places} and not local:
-        if not any(place_matches(p, loc) for p in places for loc in job.get("locations") or []):
-            return "location"
+    if (places and "any" not in {p.lower() for p in places} and not local
+            and not any(place_matches(p, loc) for p in places for loc in job.get("locations") or [])):
+        return "location"
     return None
 
 
@@ -188,12 +188,12 @@ def place_matches(place: str, loc: str) -> bool:
     "Flower Mound, TX"); "remote" only means remote in the US."""
     loc = loc.strip()
     if place.lower() == "remote":
-        return bool(re.fullmatch(r"remote(\s+in\s+(the\s+)?(usa|us|united states))?", loc, re.I))
+        return bool(re.fullmatch(r"remote(\s+in\s+(the\s+)?(usa|us|united states))?", loc, re.IGNORECASE))
     code = place.upper()
     if code in STATES:
         return (bool(re.search(rf",\s*{code}(,\s*(USA|US|United States))?$", loc))
                 or loc.lower() == STATES[code].lower() or CITY_STATE.get(loc) == code)
-    return bool(re.search(rf"(?<![a-z]){re.escape(place)}(?![a-z])", loc, re.I))   ## "Shelbyville" isn't "Shelbyvilleton, OH"
+    return bool(re.search(rf"(?<![a-z]){re.escape(place)}(?![a-z])", loc, re.IGNORECASE))   ## "Shelbyville" isn't "Shelbyvilleton, OH"
 
 
 def favored(locations: list[str] | str, profile: dict) -> bool:
@@ -221,8 +221,8 @@ def weighted_fit(row: dict, profile: dict) -> float:
 
 
 def row(job: dict, now: float) -> dict:
-    return {"id": job["id"], "found": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d"),
-            "posted": datetime.fromtimestamp(job.get("date_posted") or 0, timezone.utc).strftime("%Y-%m-%d"),
+    return {"id": job["id"], "found": datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d"),
+            "posted": datetime.fromtimestamp(job.get("date_posted") or 0, UTC).strftime("%Y-%m-%d"),
             "company": job.get("company_name", ""), "title": job.get("title", ""),
             "locations": "; ".join(job.get("locations") or []), "category": job.get("category", ""),
             "url": job.get("url", ""), "ats": ats_of(job.get("url", "")),

@@ -206,16 +206,17 @@ function liveLine(words) {
 const pendingSteps = {};
 function toolStarted(name) {
   if (!current) startReply();
+  const doing = toolWords(name, false);
   const li = document.createElement("li");
   li.className = "doing";
   li.hidden = true;   // The live line says it while it runs; it joins the list once done
   li.innerHTML = `${ICON.spin}<span></span>`;
-  li.lastChild.textContent = toolWords(name, false);
+  li.lastChild.textContent = doing;
   current.todo.append(li);
-  const step = { name, li, doing: toolWords(name, false), done: toolWords(name, true), over: false };
+  const step = { name, li, doing, done: toolWords(name, true), over: false };
   current.steps.push(step);
   (pendingSteps[name] = pendingSteps[name] || []).push(step);
-  liveLine(toolWords(name, false));
+  liveLine(doing);
   scrollDown();
 }
 function toolFinished(name, ok) {
@@ -364,15 +365,16 @@ window.coco = {
       try { handle(ev); } catch (e) { console.error(e, ev); }
     }
   },
-  mouth(v) { if (avatar) avatar.mouth(v); },     // Fallback: her voice's loudness while she talks
-  mouthTrack(track) { if (avatar && avatar.mouthTrack) avatar.mouthTrack(track); },   // Stage 2: 60 Hz vowel track
-  react(emotion) { if (avatar && avatar.react) avatar.react(emotion); },              // Stage 3: reaction clip + face
-  gazeTo(gx, gy) { if (avatar && avatar.gazeTo) avatar.gazeTo(gx, gy); },             // Stage 4: mouse gaze override
-  pointAt(dx, dy, dz, holdS) { return !!(avatar && avatar.pointAt && avatar.pointAt(dx, dy, dz, holdS)); },   // Stage 5: pointing clip + gaze
-  sit(hint) { return !!(avatar && avatar.sit && avatar.sit(hint)); },                                          // Stage 6: seated idle
-  stand() { if (avatar && avatar.stand) avatar.stand(); },
-  walk(dir) { return !!(avatar && avatar.walk && avatar.walk(dir)); },                                        // Stage 4: 360° walk direction/null
-  walkVec(vx, vy) { return !!(avatar && avatar.walkVec && avatar.walkVec(vx, vy)); },
+  // Avatar passthroughs (avatar.js); optional-chained so a placeholder or older avatar is a no-op
+  mouth(v) { avatar?.mouth(v); },                 // Loudness fallback when there's no vowel track
+  mouthTrack(track) { avatar?.mouthTrack?.(track); },
+  react(emotion) { avatar?.react?.(emotion); },
+  gazeTo(gx, gy) { avatar?.gazeTo?.(gx, gy); },
+  pointAt(dx, dy, dz, holdS) { return !!avatar?.pointAt?.(dx, dy, dz, holdS); },
+  sit(hint) { return !!avatar?.sit?.(hint); },
+  stand() { avatar?.stand?.(); },
+  walk(dir) { return !!avatar?.walk?.(dir); },                        // Direction name, or null to stop
+  walkVec(vx, vy) { return !!avatar?.walkVec?.(vx, vy); },
   pause(p) { appPaused = !!p; placeAvatar(); },   // Minimized: the mascot draws her instead
   frames() { return avatar ? avatar.frames : 0; },
   show,                                           // Back from the mascot to a panel (Api.to_window)

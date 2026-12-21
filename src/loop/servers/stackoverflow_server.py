@@ -55,7 +55,7 @@ class StackExchange:
 
 class _TextExtractor(HTMLParser):
     ## Answer bodies are HTML. Keep code blocks recognisable and paragraphs apart; drop the rest.
-    BLOCK = {"p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "blockquote", "table", "tr"}
+    BLOCK = frozenset({"p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "blockquote", "table", "tr"})
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -115,11 +115,12 @@ def search_stackoverflow(api: StackExchange, query: str) -> str:
 
 
 def read_stackoverflow_answers(api: StackExchange, question_id: int) -> str:
-    questions = api.get(f"/questions/{int(question_id)}", filter="withbody").get("items", [])
+    qid = int(question_id)
+    questions = api.get(f"/questions/{qid}", filter="withbody").get("items", [])
     if not questions:
         raise ToolError(f"There is no Stack Overflow question with id {question_id}.")
     q = questions[0]
-    answers = api.get(f"/questions/{int(question_id)}/answers", order="desc", sort="votes",
+    answers = api.get(f"/questions/{qid}/answers", order="desc", sort="votes",
                       filter="withbody", pagesize=MAX_ANSWERS).get("items", [])
     out = [f"Question: {html.unescape(q['title'])} (score {q.get('score', 0)})",
            f"Link: {q.get('link', '')}",

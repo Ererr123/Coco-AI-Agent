@@ -44,7 +44,7 @@ MAX_FILE_BYTES = 2_000_000
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache",
              ".tox", "dist", "build", ".idea", ".vs", ".vscode"}
 SECRET = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|token)|id_(rsa|ed25519|ecdsa)(\.pub)?|"
-                    r"credentials.*\.json|secrets?\.(json|ya?ml|toml)|\.npmrc|\.pypirc|\.netrc)$", re.I)
+                    r"credentials.*\.json|secrets?\.(json|ya?ml|toml)|\.npmrc|\.pypirc|\.netrc)$", re.IGNORECASE)
 
 
 class Workspaces:
@@ -91,7 +91,7 @@ def all_files(root: Path) -> list[str]:
     if (root / ".git").exists():
         try:
             r = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-                               capture_output=True, timeout=20)
+                               check=False, capture_output=True, timeout=20)
             if r.returncode == 0:
                 files = [f for f in r.stdout.decode("utf-8", "replace").split("\0") if f and (root / f).is_file()]
         except (OSError, subprocess.TimeoutExpired):
@@ -133,6 +133,10 @@ def list_files(spaces: Workspaces, pattern: str = "", workspace: str = "") -> st
 
 ## ---------- Reading ----------
 
+def _cut(line: str, limit: int) -> str:
+    return line if len(line) <= limit else line[:limit] + " [...cut]"
+
+
 def read_text(path: Path) -> str:
     if path.is_dir():
         raise ToolError("That's a folder. Use list_files to see what's in it.")
@@ -157,8 +161,7 @@ def read_code(spaces: Workspaces, path: str, start_line: int = 1, workspace: str
         raise ToolError(f"{rel} has only {len(lines)} lines.")
     end = min(len(lines), start + READ_LINES - 1)
     width = len(str(end))
-    body = "\n".join(f"{n:>{width}}| {line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + ' [...cut]'}"
-                     for n, line in enumerate(lines[start - 1:end], start))
+    body = "\n".join(f"{n:>{width}}| {_cut(line, LINE_CHARS)}" for n, line in enumerate(lines[start - 1:end], start))
     if start == 1 and end == len(lines):
         return f"{rel} ({len(lines)} lines):\n{body}"
     more = f" Read on with start_line={end + 1}." if end < len(lines) else ""
@@ -189,6 +192,7 @@ def enclosing(lines: list[str], index: int) -> str | None:
             level = len(m["indent"].expandtabs())
     return ".".join(reversed(names)) or None
 
+
 def search_code(spaces: Workspaces, pattern: str, path: str = "", workspace: str = "") -> str:
     if not (pattern or "").strip():
         raise ToolError("Give a word or regular expression to search for.")
@@ -215,9 +219,7 @@ def search_code(spaces: Workspaces, pattern: str, path: str = "", workspace: str
                 files_hit.add(rel)
                 if len(hits) < MAX_MATCHES:
                     scope = enclosing(lines, n - 1)
-                    line = line.strip()
-                    hits.append(f"{rel}:{n}{f' (in {scope})' if scope else ''}: "
-                                f"{line if len(line) <= MATCH_CHARS else line[:MATCH_CHARS] + ' [...cut]'}")
+                    hits.append(f"{rel}:{n}{f' (in {scope})' if scope else ''}: {_cut(line.strip(), MATCH_CHARS)}")
     where = f" in '{path}'" if path else ""
     if not hits:
         return f"No matches for '{pattern}'{where}{note}."
@@ -227,10 +229,9 @@ def search_code(spaces: Workspaces, pattern: str, path: str = "", workspace: str
 
 
 ## ---------- Evaluating an expression ----------
-## Reading code, the model sometimes gets an expression's value wrong (it read `(0 - 0) % 7 or 7` as 0).
-## A coding agent would run it; this one is read-only, so it can check an expression of literal values.
-## Not eval(): a small interpreter over the syntax tree that knows literals and operators only, so no
-## names, calls, attributes, imports or comprehensions can ever run.
+## Lets the read-only model check a value it would otherwise misjudge (e.g. `(0 - 0) % 7 or 7`).
+## Not eval(): a tiny AST interpreter over literals and operators, so no names, calls, attributes,
+## imports or comprehensions can ever run.
 BINARY = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv, ast.FloorDiv: op.floordiv,
           ast.Mod: op.mod, ast.Pow: op.pow, ast.LShift: op.lshift, ast.RShift: op.rshift,
           ast.BitAnd: op.and_, ast.BitOr: op.or_, ast.BitXor: op.xor}
@@ -325,12 +326,10 @@ def evaluate(expression: str) -> str:
 
 
 ## ---------- Changing code (step 4) ----------
-## Every change happens inside a task the coding worker opens with start_task (code, not the model): it saves
-## a checkpoint first, so one undo puts every file back. A file must be read in this task before it's edited,
-## so an edit is based on what's really there. Asking the user's OK is the host's job (the worker asks before
-## each edit, new file and command that isn't read-only; this server's stdin is the MCP channel, so it can't
-## ask); the lines nobody can approve past are here: paths stay in the workspace, commands on the never-list
-## don't run, and nothing changes outside a checkpointed task.
+## Every change happens inside a task opened by start_task (worker code, not the model), which checkpoints
+## first so one undo restores every file. A file must be read in the task before it's edited. The worker asks
+## the user's OK (this server's stdin is the MCP channel, so it can't); the hard limits live here: paths stay
+## in the workspace, never-list commands don't run, nothing changes outside a checkpointed task.
 
 MAX_OUTPUT = 8000          ## run_command output, per call
 OUTPUT_HEAD = 1500         ## Over the cap: this much of the start, the rest from the end (test failures are last)
@@ -366,15 +365,14 @@ class State:
             self.tasks[root].read.add(target)
 
 
-## Checkpoints keep files byte for byte: with no line-ending conversion (core.autocrlf, .gitattributes text=...),
-## a file with LF endings came back from undo with CRLF on Windows. --attr-source=<the empty tree> makes git ignore
-## .gitattributes for that command (git 2.40+)
+## Checkpoints must keep files byte for byte, or undo turns LF files into CRLF on Windows: no autocrlf, and
+## --attr-source=<the empty tree> makes git ignore .gitattributes for the command (git 2.40+)
 RAW = ("--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false")
 
 
 def git(root: Path, *args: str, env: dict | None = None, check: bool = True, raw: bool = False) -> str:
-    r = subprocess.run(["git", "-C", str(root), *(RAW if raw else ()), *args], capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", stdin=subprocess.DEVNULL, timeout=60,
+    r = subprocess.run(["git", "-C", str(root), *(RAW if raw else ()), *args], check=False, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60,
                        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})})
     if check and r.returncode != 0:
         raise ToolError(f"git {args[0]} failed: {(r.stderr or r.stdout).strip()[:300]}")
@@ -511,32 +509,33 @@ def edit_code(state: State, path: str, old_text: str, new_text: str, workspace: 
 def write_code(state: State, path: str, content: str, workspace: str = "") -> str:
     root, target, task = changeable(state, workspace, path)
     rel = target.relative_to(root).as_posix()
+    content = content or ""
     if target.exists():
         raise ToolError(f"{rel} already exists. Change it with edit_code (read it first); write_code only "
                         "creates new files.")
-    if len(content or "") > MAX_WRITE_CHARS:
+    if len(content) > MAX_WRITE_CHARS:
         raise ToolError("That file is too long to write in one go.")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes((content or "").encode("utf-8"))
+    target.write_bytes(content.encode("utf-8"))
     task.read.add(target)
-    return f"Created {rel} ({len((content or '').splitlines())} lines)."
+    return f"Created {rel} ({len(content.splitlines())} lines)."
 
 
 ## Commands. "never": refused whoever asks. "auto": read-only or the project's tests, runs without asking.
 ## "ask": anything else, which runs only after the user says yes (asked by the worker, see above).
 NEVER = [
-    (re.compile(r"\bgit\b[^\n;&|]*\bpush\b", re.I), "pushing to a remote"),
+    (re.compile(r"\bgit\b[^\n;&|]*\bpush\b", re.IGNORECASE), "pushing to a remote"),
     (re.compile(r"\brm\b[^\n;&|]*\s(-\w*[rR]\w*|--recursive)\b"), "deleting folders"),
-    (re.compile(r"\b(del|erase|rmdir|rd)\b[^\n;&|]*\s/[sS]\b", re.I), "deleting folders"),
-    (re.compile(r"\bRemove-Item\b[^\n;&|]*-Recurse\b", re.I), "deleting folders"),
-    (re.compile(r"\bformat\s+[a-z]:", re.I), "formatting a drive"),
+    (re.compile(r"\b(del|erase|rmdir|rd)\b[^\n;&|]*\s/[sS]\b", re.IGNORECASE), "deleting folders"),
+    (re.compile(r"\bRemove-Item\b[^\n;&|]*-Recurse\b", re.IGNORECASE), "deleting folders"),
+    (re.compile(r"\bformat\s+[a-z]:", re.IGNORECASE), "formatting a drive"),
     ## Anything that points outside the workspace: drive paths, network paths, Unix absolute paths, home, '..'
     (re.compile(r"(^|[\s'\"=(])([a-z]:|\\\\|~(?=$|\s|[\\/])|/(?:[\w.-]+/)+|/(etc|usr|home|bin|var|tmp|mnt|root|Users)\b)",
-                re.I), "a path outside the project"),
+                re.IGNORECASE), "a path outside the project"),
     (re.compile(r"(^|[\s'\"=(\\/])\.\.([\\/]|\s|$)"), "a path outside the project"),
 ]
 AUTO = re.compile(r"^(git\s+(status|diff|log)|pytest|py\.test|(python3?|py)\s+-m\s+(pytest|unittest)|npm\s+(run\s+)?test"
-                  r"|ls|dir)(\s|$)", re.I)
+                  r"|ls|dir)(\s|$)", re.IGNORECASE)
 SHELL_CONTROL = re.compile(r"[;&|<>`$%^]|\n")   ## Chaining, pipes, redirects, substitution: never auto
 WRITES_A_FILE = re.compile(r"(^|\s)(--output|-o)\b")
 
@@ -544,12 +543,12 @@ WRITES_A_FILE = re.compile(r"(^|\s)(--output|-o)\b")
 ## pytest options that load other code or config: plugins (-p), a config file (-c), ini overrides (addopts can
 ## add -p). Also glued to their value ("-pevil", "--rootdir=x")
 UNSAFE_TEST_FLAG = re.compile(r"(^|\s)(-[cp]\S*|--(config|rootdir|confcutdir|import-mode|override-ini|pyargs)\S*)")
-NON_TEST_PY = re.compile(r"(?:^|\s)(?!tests[/\\]|test_)\S+\.py\b", re.I)
-SAFE_UNITTEST_ARGS = re.compile(r"^(discover(\s|$)|(tests[/\\.]|test_)\S*(\s|$))", re.I)
+NON_TEST_PY = re.compile(r"(?:^|\s)(?!tests[/\\]|test_)\S+\.py\b", re.IGNORECASE)
+SAFE_UNITTEST_ARGS = re.compile(r"^(discover(\s|$)|(tests[/\\.]|test_)\S*(\s|$))", re.IGNORECASE)
 
 
 def _safe_auto_test(command: str) -> bool:
-    m = re.match(r"^(?:(?:python3?|py)\s+-m\s+)?(pytest|py\.test|unittest)(?:\s+(.*))?$", command, re.I)
+    m = re.match(r"^(?:(?:python3?|py)\s+-m\s+)?(pytest|py\.test|unittest)(?:\s+(.*))?$", command, re.IGNORECASE)
     if not m:
         return True
     runner, rest = m.group(1).lower(), (m.group(2) or "").strip()
@@ -585,7 +584,8 @@ def cap_output(text: str) -> str:
 def kill_tree(proc: subprocess.Popen) -> None:
     ## The shell and everything it started (a hung test runner), not just the shell
     if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, stdin=subprocess.DEVNULL)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], check=False, capture_output=True,
+                       stdin=subprocess.DEVNULL)
     else:
         proc.kill()
 

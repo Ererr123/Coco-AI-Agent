@@ -27,18 +27,19 @@ BAT = REPO / "coco.bat"
 ICON = LOOP / "ui" / "coco.ico"
 APP_ID = "Coco.DesktopApp"           ## Taskbar identity: the window and the shortcut share it, so a pin relaunches her
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-SETTING = re.compile(r'^\s*set\s+"([A-Za-z_][A-Za-z0-9_]*)=(.*)"\s*$', re.I)
+SETTING = re.compile(r'^\s*set\s+"([A-Za-z_][A-Za-z0-9_]*)=(.*)"\s*$', re.IGNORECASE)
 
 
 ## ---------- settings and llama-server (as coco.bat) ----------
 def bat_settings(text: str) -> dict:
-    """The set "NAME=value" lines of coco.bat, %NAME% expanded from earlier ones. rem lines and sets inside an
+    """The set "NAME=value" lines of coco.bat, %NAME% expanded from earlier ones (else the environment, as cmd does). rem lines and sets inside an
     if (...) on one line don't match, so commented-out alternatives and conditional values are left out."""
     out: dict[str, str] = {}
     for line in text.splitlines():
         m = SETTING.match(line)
         if m:
-            out[m[1].upper()] = re.sub(r"%([A-Za-z_][A-Za-z0-9_]*)%", lambda v: out.get(v[1].upper(), v[0]), m[2])
+            out[m[1].upper()] = re.sub(r"%([A-Za-z_][A-Za-z0-9_]*)%",
+                                       lambda v: out.get(v[1].upper(), os.environ.get(v[1], v[0])), m[2])
     return out
 
 
@@ -51,7 +52,7 @@ def healthy(port: str | int, timeout: float = 2) -> bool:
 
 
 def find_server(repo: Path = REPO) -> Path | None:
-    found = sorted(p for p in repo.glob("llama-*/llama-server.exe"))
+    found = sorted(repo.glob("llama-*/llama-server.exe"))
     return found[-1] if found else None
 
 
@@ -61,7 +62,7 @@ def port_owner(port: str | int) -> str | None:
           "Select-Object -First 1; if ($c) { (Get-Process -Id $c.OwningProcess).ProcessName }")
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
-                             timeout=20, creationflags=NO_WINDOW).stdout.strip()
+                             timeout=20, creationflags=NO_WINDOW, check=False).stdout.strip()
     except Exception:
         return None
     return out or None
@@ -90,7 +91,8 @@ class Server:
             if not exe:
                 raise RuntimeError("Couldn't find llama-server.exe. Put the llama.cpp release folder "
                                    "(llama-...-bin-win-...) next to coco.bat.")
-            (self.repo / "logs").mkdir(exist_ok=True)
+            if self.settings.get("SLOTS"):   ## --slot-save-path: llama-server doesn't create it
+                Path(self.settings["SLOTS"]).mkdir(parents=True, exist_ok=True)
             env = dict(os.environ)
             for key in ("GGML_OP_OFFLOAD_MIN_BATCH",):
                 if key in self.settings:
@@ -120,7 +122,8 @@ class Server:
 def start_web_search() -> None:
     """The coco-searxng container, if Docker is running (best effort, as in coco.bat)."""
     try:
-        subprocess.run(["docker", "start", "coco-searxng"], capture_output=True, timeout=30, creationflags=NO_WINDOW)
+        subprocess.run(["docker", "start", "coco-searxng"], capture_output=True, timeout=30, creationflags=NO_WINDOW,
+                       check=False)
     except Exception:
         pass
 

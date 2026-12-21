@@ -59,6 +59,24 @@ READABLE_TYPES = {"TextControl", "EditControl", "DocumentControl", "ButtonContro
                   "ComboBoxControl", "TitleBarControl", "StatusBarControl", "ToolTipControl"}
 
 
+def _import_mss(action: str = "take a screenshot"):
+    try:
+        import mss
+        import mss.tools
+    except ImportError:
+        raise ToolError(f"Can't {action}: mss is not installed. {INSTALL_HINT}")
+    return mss
+
+
+def _region(rect: tuple[int, int, int, int]) -> dict:
+    left, top, right, bottom = rect
+    return {"left": left, "top": top, "width": right - left, "height": bottom - top}
+
+
+def _bounds(m: dict) -> tuple[int, int, int, int]:
+    return m["left"], m["top"], m["left"] + m["width"], m["top"] + m["height"]
+
+
 def _dpi_aware():
     ## Without this, window rectangles are scaled and crops miss part of the window on 125%/150% displays
     if sys.platform == "win32":
@@ -243,47 +261,39 @@ class Desktop:
 
     def screenshot(self, rect: tuple[int, int, int, int]) -> tuple[bytes, int, int]:
         ## BGRA pixels of a screen rectangle (left, top, right, bottom)
-        try:
-            import mss
-        except ImportError:
-            raise ToolError(f"Can't take a screenshot: mss is not installed. {INSTALL_HINT}")
-        left, top, right, bottom = rect
+        mss = _import_mss()
         with mss.mss() as sct:
-            shot = sct.grab({"left": left, "top": top, "width": right - left, "height": bottom - top})
+            shot = sct.grab(_region(rect))
             return bytes(shot.bgra), shot.width, shot.height
 
     def screenshot_png(self, rect: tuple[int, int, int, int]) -> bytes:
         ## The same rectangle as PNG bytes, for the vision model. Kept in memory only.
-        try:
-            import mss
-            import mss.tools
-        except ImportError:
-            raise ToolError(f"Can't take a screenshot: mss is not installed. {INSTALL_HINT}")
-        left, top, right, bottom = rect
+        mss = _import_mss()
         with mss.mss() as sct:
-            shot = sct.grab({"left": left, "top": top, "width": right - left, "height": bottom - top})
+            shot = sct.grab(_region(rect))
             return mss.tools.to_png(shot.rgb, shot.size)
 
     def monitor_of(self, window: Window | None) -> tuple[int, int, int, int]:
         ## The monitor holding the window's centre, or the primary monitor
-        try:
-            import mss
-        except ImportError:
-            raise ToolError(f"Can't take a screenshot: mss is not installed. {INSTALL_HINT}")
+        mss = _import_mss()
         with mss.mss() as sct:
             monitors = sct.monitors[1:] or sct.monitors[:1]
             if window:
                 cx, cy = (window.rect[0] + window.rect[2]) // 2, (window.rect[1] + window.rect[3]) // 2
                 for m in monitors:
-                    if m["left"] <= cx < m["left"] + m["width"] and m["top"] <= cy < m["top"] + m["height"]:
-                        return m["left"], m["top"], m["left"] + m["width"], m["top"] + m["height"]
-            m = monitors[0]
-            return m["left"], m["top"], m["left"] + m["width"], m["top"] + m["height"]
+                    left, top, right, bottom = _bounds(m)
+                    if left <= cx < right and top <= cy < bottom:
+                        return left, top, right, bottom
+            return _bounds(monitors[0])
 
     async def ocr(self, bgra: bytes, width: int, height: int) -> list[str]:
         ## Windows' built-in OCR (Windows.Media.Ocr), in the user's display languages. Lines, top to bottom.
         try:
-            from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
+            from winrt.windows.graphics.imaging import (
+                BitmapAlphaMode,
+                BitmapPixelFormat,
+                SoftwareBitmap,
+            )
             from winrt.windows.media.ocr import OcrEngine
             from winrt.windows.storage.streams import DataWriter
         except ImportError:
@@ -314,10 +324,9 @@ VISION_MMPROJ_FILE = "mmproj-F16.gguf"   ## F16, not BF16: Vulkan runs more of t
 VISION_IDLE_S = int(float(os.environ.get("COCO_VISION_IDLE_MIN", "30")) * 60)
 VISION_START_TIMEOUT_S = 180
 VISION_ANSWER_TIMEOUT_S = 150
-## The server shrinks bigger screenshots to this budget. Reading it is most of a look's time. CPU-only
-## (2026-12-02): 640 = 18.6 s per look, 448 = 13.6 s, 320 = 10.7 s, all 6/6 vision evals; at 320 the 46 test
-## pictures were described at the same length, with the same minors flags, losing only small details.
-## Small text suffers first, which is fine: reading text is read_screen_text's job (OCR, under 1 s).
+## Image token budget; encoding it is most of a look's time. On CPU 320 (10.7 s vs 18.6 s at 640) passed every
+## vision eval with the same minors flags, losing only small details. Small text suffers first, which is fine:
+## reading text is read_screen_text's job (OCR, under 1 s).
 VISION_IMAGE_MAX_TOKENS = int(os.environ.get("COCO_VISION_IMAGE_TOKENS", "320"))
 VISION_MAX_ANSWER_TOKENS = 300
 
@@ -336,8 +345,8 @@ VISION_SYSTEM = (
 MINOR = re.compile(r"under(?:\s|-)?(?:18|eighteen|age)|\bminors?\b|\bchild(?:ren)?\b|\bkids?\b|"
                    r"\bteen(?:age[rd]?|s)?\b|\b(?:[1-9]|1[0-7])(?:\s|-)?(?:years?(?:\s|-)old|yo)\b|"
                    r"\b(?:about|around|maybe|roughly) (?:[1-9]|1[0-7])\b|"
-                   ## Paintings: the vision model called a winged toddler "an adult" (picture_evals describe), so the
-                   ## figure itself counts. "Baby blue/pink" and "babydoll" are clothes, not people.
+                   ## Child figures count by name (the vision model once called a winged toddler "an adult");
+                   ## "baby blue/pink" and "babydoll" are clothes, not people.
                    r"\b(?:cherubs?|cherubim|cupids?|putt[io]|infants?|toddlers?|"
                    r"bab(?:y|ies)(?!\s*(?:blue|pink|doll|bump|oil|hair|bangs))|"
                    r"(?:little|young) (?:girls?|boys?)|school(?:girls?|boys?))\b", re.IGNORECASE)
@@ -416,9 +425,8 @@ class VisionWorker:
         return [self.llama_server, "-m", model, "--mmproj", mmproj, "--jinja", "-c", "4096", "-np", "1",
                 "--port", str(self.port), "--host", "127.0.0.1", "-fa", "off",
                 "--image-max-tokens", str(VISION_IMAGE_MAX_TOKENS)] + (
-                ## CPU only by default: any VRAM it took pushed Coco's model out of the 8 GB and halved her speed
-                ## for as long as it ran (speed_bench: 128 s vs 65 s). Even the image encoder alone spilled her into
-                ## shared memory (+0.6 GB) to save ~3 s a look. COCO_VISION_GPU=1 lets it use the GPU.
+                ## CPU only by default: any VRAM it takes (even just the image encoder) pushes Coco's model out of
+                ## the 8 GB and halves her speed while it runs. COCO_VISION_GPU=1 lets it use the GPU.
                 [] if os.environ.get("COCO_VISION_GPU") == "1" else ["-ngl", "0", "--no-mmproj-offload"])
 
     def _healthy(self) -> bool:
@@ -433,22 +441,23 @@ class VisionWorker:
 
     def spawn(self):
         """Start the vision llama-server without waiting for it (preload). A look waits until it's ready."""
-        import subprocess
+        import contextlib
         import socket
+        import subprocess
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
         command = self._command()
-        log = None
-        if self.log_dir and os.path.isdir(self.log_dir):
-            ## llama-server's own output: load and timing lines only, never prompts or images
-            log = open(os.path.join(self.log_dir, "llama-vision.out"), "a", encoding="utf-8", errors="replace")
-            log.write(f"\n===== vision model start {time.strftime('%Y-%m-%d %H:%M:%S')}, port {self.port} =====\n")
-            log.flush()
-        self.proc = subprocess.Popen(command, stdout=log or subprocess.DEVNULL, stderr=subprocess.STDOUT,
-                                     stdin=subprocess.DEVNULL, creationflags=0x08000000)   ## CREATE_NO_WINDOW
-        if log:
-            log.close()   ## The child has its own handle
+        log_to_file = self.log_dir and os.path.isdir(self.log_dir)
+        ## llama-server's own output: load and timing lines only, never prompts or images. Closed once the
+        ## child has started: it holds its own handle.
+        with (open(os.path.join(self.log_dir, "llama-vision.out"), "a", encoding="utf-8", errors="replace")
+              if log_to_file else contextlib.nullcontext()) as log:
+            if log:
+                log.write(f"\n===== vision model start {time.strftime('%Y-%m-%d %H:%M:%S')}, port {self.port} =====\n")
+                log.flush()
+            self.proc = subprocess.Popen(command, stdout=log or subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, creationflags=0x08000000)   ## CREATE_NO_WINDOW
         if self.job:
             ctypes.windll.kernel32.CloseHandle(self.job)
         self.job = _tie_to_this_process(int(self.proc._handle))
@@ -498,6 +507,7 @@ class VisionWorker:
 
     def _post(self, png: bytes, question: str) -> str:
         import base64
+
         import requests
         body = {
             "messages": [
@@ -525,8 +535,8 @@ class VisionWorker:
                 try:
                     return await asyncio.to_thread(self._post, png, question)
                 except ToolError:
-                    ## Once (2026-12-02) it died mid-request, silently, with Coco's model also in RAM: start it
-                    ## again and retry once, instead of telling Coco the screen can't be seen
+                    ## It can die silently mid-request (seen with Coco's model also in RAM): restart and retry
+                    ## once rather than report the screen unreadable
                     if self.proc and self.proc.poll() is None:
                         raise
                     self.proc, self.ready = None, False
@@ -542,10 +552,11 @@ async def look_at_screen(desktop: Desktop, worker, question: str, target: str = 
     question = " ".join((question or "").split())
     if not question:
         raise ToolError("Say what to look for, e.g. 'what does this error say?'.")
-    if _kind(target) == "all":
+    kind = _kind(target)
+    if kind == "all":
         raise ToolError("look_at_screen looks at one window or target='screen'. "
                         "To read every window's text, use read_screen_text with target='all'.")
-    if _kind(target) == "screen":
+    if kind == "screen":
         rect, where = desktop.monitor_of(_default_window(desktop, required=False)), "the whole screen"
         png = _grab(desktop, rect, png=True)
     else:
@@ -557,11 +568,13 @@ async def look_at_screen(desktop: Desktop, worker, question: str, target: str = 
         answer = await worker.ask(png, question[:500])
     finally:
         del png   ## The screenshot is never kept
+    return _cap(f"Looked at {where}:\n{_vision_answer(answer)}")
+
+
+def _vision_answer(answer: str) -> str:
     if not answer:
         raise ToolError("The vision model gave an empty answer.")
-    if MINOR.search(answer):
-        answer += "\n" + MINOR_NOTE
-    return _cap(f"Looked at {where}:\n{answer}")
+    return answer + "\n" + MINOR_NOTE if MINOR.search(answer) else answer
 
 
 IMAGE_MAX_PX = 1600   ## Longest side sent to the vision model; it shrinks pictures further itself
@@ -600,11 +613,7 @@ async def look_at_image(uploads: str | None, worker, file: str, question: str) -
         answer = await worker.ask(png, question[:500])
     finally:
         del png
-    if not answer:
-        raise ToolError("The vision model gave an empty answer.")
-    if MINOR.search(answer):
-        answer += "\n" + MINOR_NOTE
-    return _cap(f"Looked at the picture {os.path.basename(file)!r}:\n{answer}")
+    return _cap(f"Looked at the picture {os.path.basename(file)!r}:\n{_vision_answer(answer)}")
 
 
 def _is_password(control) -> bool:
@@ -684,10 +693,7 @@ def _capture(desktop: Desktop, window: Window, where: str) -> tuple[bytes, int, 
 
 
 def _png(bgra: bytes, width: int, height: int) -> bytes:
-    try:
-        import mss.tools
-    except ImportError:
-        raise ToolError(f"Can't encode the screenshot: mss is not installed. {INSTALL_HINT}")
+    mss = _import_mss("encode the screenshot")
     rgb = bytearray(width * height * 3)
     rgb[0::3], rgb[1::3], rgb[2::3] = bgra[2::4], bgra[1::4], bgra[0::4]
     return mss.tools.to_png(bytes(rgb), (width, height))
@@ -791,8 +797,8 @@ async def _read_all(desktop: Desktop) -> str:
             body = body[:per_window].rstrip() + "\n[...more in this window: read it by name...]"
         sections.append(f"== {_describe(window)} ==\n{body}")
 
-    ## Minimized windows have nothing drawn: read a little of their control text instead, front ones first
-    ## They share what the visible windows left of MAX_TEXT_CHARS; ones that don't fit are named at the end
+    ## Minimized windows have nothing drawn: read a little of their control text instead, front ones first.
+    ## They share what the visible windows left of MAX_TEXT_CHARS; ones that don't fit are named at the end.
     deadline = time.monotonic() + MINIMIZED_SECONDS
     room = MAX_TEXT_CHARS - 400 - sum(len(x) + 2 for x in sections)   ## 400: header and the "Not read" line
     skipped = [w for w in windows if not w.minimized and w not in shown]
@@ -812,7 +818,8 @@ async def _read_all(desktop: Desktop) -> str:
         sections.append(f"== {_describe(window)} (minimized) ==\n{body}")
         room -= len(sections[-1]) + 2
     if skipped:
-        line, room = "Not read (too many windows; read them by name): ", MAX_TEXT_CHARS - 220 - sum(len(x) + 2 for x in sections)
+        line = "Not read (too many windows; read them by name): "
+        room = MAX_TEXT_CHARS - 220 - sum(len(x) + 2 for x in sections)
         names = [_describe(w) for w in skipped]
         while names and len(line) + len("; ".join(names)) > room:
             names.pop()
