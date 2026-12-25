@@ -12,6 +12,7 @@ Core holds the logic and knows nothing about windows, so it's tested without one
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import shutil
@@ -21,6 +22,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -34,6 +36,7 @@ MOUTH_S = 1 / 30         ## Her mouth follows the voice's loudness this often wh
 EMAIL_CHECK_HOURS = 3      ## How often your job emails are checked while the app runs (job_tracker.py)
 FIND_JOBS_HOURS = 24       ## How often she looks for new jobs and rates them (job_finder.py, job_fit.py)
 FIND_TIMEOUT_S = {"job_finder.py": 20 * 60, "job_fit.py": 3 * 3600}
+MAIN_HER_SHARE = 0.30     ## The right-hand part of the main window where she stands
 
 
 def mouth_open(rms: float) -> float:
@@ -43,11 +46,18 @@ def mouth_open(rms: float) -> float:
 
 ## The mascot on Windows. pywebview's transparent=True only clears the page's own background: the window behind it
 ## stays an opaque grey box. A colour key (TransparencyKey) hides the box but also stops WebView2 getting any mouse
-## input, so she couldn't be clicked. Instead the window is cut to her shape: the page traces her outline and the
-## buttons a few times a second (mascot.html) and set_shape clips the window to it. Outside the shape is gone, clicks
-## included; inside, it's a normal window. The backdrop under her edges is dark, so they read as her ink outline.
+## input, so she couldn't be clicked. Instead the window is cut to her shape: the page sends the outline of each frame
+## it draws (mascot.html) and the window is clipped to it (scale_shape). Outside the shape is gone, clicks included;
+## inside, it's a normal window. The backdrop under her edges is dark, so they read as her ink outline. An empty shape
+## is invisible, which is how she's kept off the desktop until her page has drawn her.
 MASCOT_BACKDROP = (20, 16, 18)
-MAX_SHAPE_RECTS = 5000
+OFFSCREEN_PX = -10000     ## Where she's created: nothing pywebview does before her region is set can be seen
+SHAPE_WAIT_S = 15.0       ## Wanted on screen this long without a shape: the main window comes back
+SHAPE_CHECK_S = 0.5       ## How often that's checked
+FULLSCREEN_POLLS = 2      ## In a row before she hides; one poll is enough to keep her hidden
+DRAG_TICK_S = 0.008
+DRAG_SLOP_PX = 3          ## Less than this is a click on the grip, not a drag
+SEAT_OFFSET_PX = 120      ## Her hips this far below a ledge, at scale 1
 
 
 def mascot_backdrop(window) -> bool:
@@ -62,31 +72,49 @@ def mascot_backdrop(window) -> bool:
         return False
 
 
-def set_shape(window, rects) -> bool:
-    """Clips the window to the union of rects ([x, y, w, h] in window pixels). Nothing changes if rects is empty or
-    malformed (the window keeps its full box, so she's never lost), or off Windows."""
+def size_mascot(window, width: int, height: int) -> bool:
+    """Makes her page width x height. pywebview sizes the form while it still has a border, and WinForms keeps the
+    client area when the border goes, so she'd come out smaller than asked. Harmless off Windows."""
     try:
-        boxes = [tuple(int(v) for v in r) for r in rects][:MAX_SHAPE_RECTS]
-        boxes = [(x, y, w, h) for x, y, w, h in boxes if w > 0 and h > 0]
-    except (TypeError, ValueError):
-        return False
-    if not boxes:
-        return False
-    try:
-        import ctypes
-        gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
-        hwnd = int(window.native.Handle.ToInt64())
+        from System import Action
+        from System.Drawing import Size
+        form = window.native
+
+        def fit():
+            scale = form._scale   ## pywebview's own: the display scale of the monitor the form is on
+            form.ClientSize = Size(int(width * scale), int(height * scale))
+        form.Invoke(Action(fit))
+        return True
     except Exception:
         return False
-    rgn = gdi.CreateRectRgn(0, 0, 0, 0)
-    for x, y, w, h in boxes:
-        part = gdi.CreateRectRgn(x, y, x + w, y + h)
-        gdi.CombineRgn(rgn, rgn, part, 2)   ## RGN_OR
-        gdi.DeleteObject(part)
-    if user.SetWindowRgn(hwnd, rgn, True):
-        return True                          ## Windows owns the region now
-    gdi.DeleteObject(rgn)
-    return False
+
+
+def scale_shape(rects: str, view_w: int, view_h: int, win_w: int, win_h: int) -> list[int] | None:
+    """The page's outline ("x,y,w,h,x,y,w,h,...", whole CSS px) as flat window-pixel edges for set_window_region.
+    None if empty, malformed or over MAX_SHAPE_RECTS."""
+    import mascot_brain as mb
+    try:
+        if rects.count(",") >= 4 * mb.MAX_SHAPE_RECTS:
+            return None
+        edges = [int(v) for v in rects.split(",")]
+        view_w, view_h = int(view_w), int(view_h)
+        if len(edges) % 4 or view_w <= 0 or view_h <= 0:
+            return None
+        n = 0
+        for i in range(0, len(edges), 4):
+            x, y, w, h = edges[i], edges[i + 1], edges[i + 2], edges[i + 3]
+            if w <= 0 or h <= 0:
+                continue
+            ## Edge = floor(v * win / view + 0.5), for x and x + w alike: neighbours share an edge, so no gaps or overlaps
+            edges[n] = (2 * x * win_w + view_w) // (2 * view_w)
+            edges[n + 1] = (2 * y * win_h + view_h) // (2 * view_h)
+            edges[n + 2] = (2 * (x + w) * win_w + view_w) // (2 * view_w)
+            edges[n + 3] = (2 * (y + h) * win_h + view_h) // (2 * view_h)
+            n += 4
+        del edges[n:]
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return edges or None
 
 
 def avatar_url() -> str | None:
@@ -111,8 +139,31 @@ def animation_urls() -> list[str]:
             if p.is_file() and p.suffix.lower() in ANIMATION_TYPES]
 
 
+def tone(text: str) -> str:
+    """The reaction a line calls for (speech/emotion.py); "neutral" on any error."""
+    try:
+        from speech import emotion
+        return emotion.classify(text)
+    except Exception:
+        return "neutral"
+
+
+def event_reaction(event: dict) -> str | None:
+    """The body reaction an app event deserves, if any."""
+    kind = event.get("type")
+    if kind == "notice":
+        return "greet"
+    if kind == "approval":
+        return "curious"
+    if kind == "tool_done" and event.get("ok") is False:
+        return "annoyed"
+    return None
+
+
 class Core:
     """Input in, events out. push(event: dict) sends one event to the page (both windows)."""
+
+    on_spoken = None   ## (text) called for each spoken message, before the turn
 
     def __init__(self, push, run_turn=None, voice=None, data_dir: Path | None = None, tray=None):
         import agent
@@ -127,6 +178,8 @@ class Core:
         self.muted = False
         self.data_dir = data_dir
         self._approvals: dict[str, dict] = {}
+        self.last_state: tuple[str, str] = ("idle", "")
+        self._state_lock = threading.RLock()   ## So last_state always matches the last state pushed
         self._email_busy = threading.Lock()   ## One email check at a time (job_tracker.py)
         self._find_busy = threading.Lock()    ## One job search at a time (find_jobs)
         self._outgoing: dict[str, tuple] = {}   ## key -> (your text, attachments.compose's message, how many)
@@ -217,14 +270,29 @@ class Core:
 
     ## ---------- events ----------
     def state(self, state: str, detail: str = "") -> None:
-        self.push({"type": "state", "state": state, "detail": detail})
+        with self._state_lock:
+            self.last_state = (state, detail)
+            self.push({"type": "state", "state": state, "detail": detail})   ## Only queues it
 
     def activity(self, what: str, detail: str = "") -> None:
         self.push({"type": "activity", "time": datetime.now().strftime("%H:%M:%S"), "what": what, "detail": detail})
 
+    def speaking(self) -> bool:
+        return bool(self.voice) and not self.voice.speaker.idle.is_set()
+
+    def react(self, tag: str) -> None:
+        if tag != "neutral":
+            self.push({"type": "react", "emotion": tag})
+
+    def addressed(self) -> None:
+        """You called her (wake word, Talk now): she shows she's listening."""
+        self.push({"type": "listen"})
+
     def idle_state(self) -> None:
         listener = self.voice.listener if self.voice else None
-        if listener and listener.listening:
+        if self.speaking():   ## Generation can finish long before her voice does
+            self.state("speaking")
+        elif listener and listener.listening:
             ## In a conversation she hears everything; otherwise she's only waiting for "hey Coco"
             self.state("listening", "" if listener.conversation else "wake")
         else:
@@ -261,6 +329,11 @@ class Core:
             return True
         if mode == "voice":
             self.push({"type": "user", "text": text, "mode": "voice"})
+            if self.on_spoken:
+                try:
+                    self.on_spoken(text)
+                except Exception:   ## A body command must never cost you the message
+                    pass
         self.activity("Heard you" if mode == "voice" else "You typed",
                       text[:120] + (f" (+{files} attached)" if files else ""))
         self.turn(text, mode, attached)
@@ -280,6 +353,8 @@ class Core:
             self.push({"type": "text", "text": piece})
             if voice and not self.muted:
                 voice.on_text(piece)
+            elif self.last_state[0] != "speaking":   ## No audio: the text streaming in is her talking
+                self.state("speaking", "text")
 
         start = len(self.history)
         try:
@@ -288,6 +363,8 @@ class Core:
             if voice and not self.muted:
                 voice.end_reply(response, streamed=bool(streamed))
             self.push({"type": "reply_end", "text": response, "streamed": bool(streamed)})
+            if not voice or self.muted:   ## With a voice, each spoken sentence brings its own
+                self.react(tone(response))
         except self.agent.Stopped:
             ## Same undo as a failure, but it isn't one: the page keeps what she'd written and marks it stopped
             del self.history[start:]
@@ -522,14 +599,8 @@ class Api:
 
     def send(self, text, ids=None):
         self._app.core.submit(text, ids)
-        try:
-            from speech import emotion
-            tag = emotion.classify(text)
-            if tag != "neutral":
-                target = self._app.mascot if self._app.mascot_mode else self._app.main
-                self._app._js(target, f"coco.react({json.dumps(tag)})")
-        except Exception:
-            pass
+        self._app.handle_body_command(text)
+        self._app.core.react(tone(text))
         return True
 
     def pick_files(self, kind):
@@ -577,7 +648,11 @@ class Api:
         if voice and voice.listener:
             voice.listener.listen_now()
             self._app.core.state("listening", "talk now")
+            self._app.core.addressed()
         return True
+
+    def set_mascot_mode(self, mode):
+        return self._app.set_mascot_mode(mode)
 
     def set_muted(self, muted):
         self._app.core.muted = bool(muted)
@@ -630,10 +705,13 @@ class Api:
         self._app.to_mascot()
         return True
 
-    def mascot_shape(self, rects):
-        """The mascot page's outline of her and her buttons (see set_shape)."""
-        mascot = getattr(self._app, "mascot", None)
-        return set_shape(mascot, rects) if mascot is not None else False
+    def mascot_shape(self, show_id, seq, view_w, view_h, rects):
+        """The mascot page's outline of her and her buttons (see App.apply_shape)."""
+        return self._app.apply_shape(show_id, seq, view_w, view_h, rects)
+
+    def mascot_drag(self):
+        """The grip was pressed; returns when the drag ends (see App.drag_mascot)."""
+        return self._app.drag_mascot()
 
     def avatar(self):
         return avatar_url()
@@ -642,7 +720,28 @@ class Api:
         return self._app.pick_avatar()
 
 
+@dataclass
+class _Sent:
+    """What _mascot_tick last polled and told the page."""
+    hwnd: int = 0
+    last_t: float = 0.0
+    tick: int = 0
+    mouse: tuple = (0, 0)
+    idle_s: float = 0.0
+    fs_polls: int = 0                 ## Fullscreen polls in a row
+    foreground: tuple = (0, 0, 0)
+    lost: tuple | None = None
+    pos: tuple | None = None
+    show_id: int = -1                 ## She's shown while this is still App._show_id
+    dragging: bool = False
+    seat: str | None = None
+    walk: str | None = None
+    gaze: tuple | None = None
+
+
 class App:
+    clock = staticmethod(time.monotonic)   ## Tests replace it
+
     def __init__(self, args, prepare=None, identify=None, icon: str | None = None):
         self.args = args
         ## From desktop_app.py: prepare(say) starts what she needs first (llama-server), identify(hwnd) gives the
@@ -653,13 +752,32 @@ class App:
         self.page_ready = threading.Event()
         self.mascot_mode = False
         self.mascot = None      ## Made the first time you minimize (see _make_mascot)
-        self._mascot_size = (260, 580)   ## Room above her for a job alert with buttons; the cut-out shape hides the rest
+        self._mascot_size = (320, 580)   ## Extra width for walking stride + job alert above; cutout hides the rest
         self.problems: list[str] = []
         self.voice_problem = None
         import attachments
         ## Voice joins once it's loaded (_load_voice), so the window opens at once. The tray starts empty:
         ## last session's attached files are deleted.
         self.core = Core(self.post, tray=attachments.Tray(fresh=True))
+        self.core.on_spoken = self.handle_body_command
+        import mascot_brain
+        self.brain = mascot_brain.MascotBrain(width=self._mascot_size[0], height=self._mascot_size[1])
+        self._body_lock = threading.Lock()   ## Guards brain and _perch; never held across a page or window call
+        self._perch: tuple | None = None     ## (hwnd, rect, work area) of what she's sitting on
+        self._sent = _Sent()
+        ## Guards what follows, mascot_mode, and every region, move, show or hide of her window. Never held across a
+        ## page or pywebview call, or together with _body_lock
+        self._view_lock = threading.Lock()
+        self._mascot_handle = 0
+        self._show_id = 0          ## Bumped by every show and hide, so a shape from an older showing is refused
+        self._shape_seq = -1
+        self._revealed = False     ## A shape of this showing is in force: she can be seen
+        self._drag = ""            ## "", "press" (button down), "move", or "drop" (ended, the tick hasn't seen it)
+        self._wake = threading.Event()
+        self._making = False       ## _make_mascot is running: only one mascot is ever created
+        self._switches = 0         ## Bumped by every mode switch (see _sync_main)
+        self._waiting: tuple | None = None   ## ((switches, show id), since when) she's been wanted with no shape
+        self._pausing: threading.Thread | None = None   ## See _pause_apart
 
     def _load_voice(self) -> None:
         args = self.args
@@ -677,6 +795,7 @@ class App:
         voice.inputs = self.core.inputs   ## What you type in the window and what she hears: one queue
         voice.on_status = lambda text: self.post({"type": "voice_status", "text": text})
         voice.on_heard = lambda text: None   ## Shown by Core.handle, with the turn
+        voice.on_awake = self.core.addressed
         self.core.voice = voice
         self.post({"type": "voice", **self.voice_info()})
         threading.Thread(target=self._speaking_watch, daemon=True).start()
@@ -685,6 +804,9 @@ class App:
     ## ---------- events to the page ----------
     def post(self, event: dict) -> None:
         self.outbox.put(event)
+        tag = event_reaction(event)
+        if tag:
+            self.outbox.put({"type": "react", "emotion": tag})
 
     def _sender(self) -> None:
         """Sends queued events in batches: consecutive text pieces are joined, so a reply is a few calls, not
@@ -721,12 +843,14 @@ class App:
         voice, was = self.core.voice, False
         while voice and not self.core.stopping.is_set():
             now = not voice.speaker.idle.is_set()
-            if now != was:
-                was = now
-                if now:
-                    self.core.state("speaking")
-                else:
-                    self.core.idle_state()
+            if now and not was:
+                self.core.state("speaking")
+            ## Only "speaking" ends with her voice: mid-turn "thinking" or "tool" must stay
+            elif not now:
+                with self.core._state_lock:   ## A new turn's "thinking" can't slip in between and be lost
+                    if self.core.last_state == ("speaking", ""):
+                        self.core.idle_state()
+            was = now
             time.sleep(SPEAKING_POLL_S)
 
     def _mouth(self) -> None:
@@ -759,7 +883,7 @@ class App:
                     tag = latest.get("emotion")
                     self._js(target, f"coco.mouthTrack({json.dumps(latest, separators=(',', ':'))})")
                     if tag:
-                        self._js(target, f"coco.react({json.dumps(tag)})")
+                        self.core.react(tag)
             speaking = not voice.speaker.idle.is_set()
             if not speaking:
                 track_active = False
@@ -773,101 +897,328 @@ class App:
         """The mascot window's handle while she's on the desktop, else 0."""
         if not self.mascot_mode or self.mascot is None:
             return 0
-        try:
-            return int(self.mascot.native.Handle.ToInt64())
-        except Exception:
-            return 0
+        return self._mascot_handle
 
-    def _mascot_loop(self) -> None:
-        """Stage 4 roaming mascot: tracks mouse gaze and walks along the taskbar only while minimized to mascot."""
+    ## ---------- what's on screen ----------
+    def apply_shape(self, show_id: int, seq: int, view_w: int, view_h: int, rects: str) -> bool:
+        """Cuts her window to the page's outline. False if it belongs to an older showing, is older than the one in
+        force, or can't be applied."""
         import mascot_brain as mb
-        mw, mh = self._mascot_size
-        brain = None
-        hwnd = 0
-        last_t = time.monotonic()
-        last_pos = (None, None)
-        last_gaze = (None, None)
-        last_motion = (None, None)
-        last_visible = True
-        last_state = "idle"
-        while not self.core.stopping.is_set():
-            if not self.mascot_mode or self.mascot is None:
-                last_t = time.monotonic()
-                hwnd = 0
-                last_pos = (None, None)
-                last_motion = (None, None)
-                last_visible = True
-                last_state = "idle"
-                time.sleep(0.25)
-                continue
-            if not hwnd:
-                hwnd = self._mascot_hwnd()
-                if not hwnd:
-                    time.sleep(0.25)
-                    continue
+        with self._view_lock:
+            if not self.mascot_mode or show_id != self._show_id or seq <= self._shape_seq:
+                return False
+            rect = mb.get_window_rect(self._mascot_handle)
+            if not rect:
+                return False
+            boxes = scale_shape(rects, view_w, view_h, rect[2] - rect[0], rect[3] - rect[1])
+            if boxes is None or not mb.set_window_region(self._mascot_handle, boxes):
+                return False
+            self._shape_seq, self._revealed = seq, True
+            return True
+
+    def _present(self, hwnd: int, x: int, y: int) -> int:
+        """Puts her on screen, still invisible: her first shape reveals her. The new show id; 0 if you're back at
+        the window. Only the tick calls it."""
+        import mascot_brain as mb
+        with self._view_lock:
+            if not self.mascot_mode:
+                return 0
+            self._show_id += 1
+            self._shape_seq, self._revealed = -1, False
+            mb.set_window_region(hwnd)   ## Before the show: an old shape must never flash
+            mb.move_window(hwnd, x, y)
+            mb.show_window(hwnd, True)
+            return self._show_id
+
+    def _conceal(self) -> None:
+        import mascot_brain as mb
+        with self._view_lock:
+            self._show_id += 1
+            self._shape_seq, self._revealed = -1, False
+            mb.set_window_region(self._mascot_handle)
+            mb.show_window(self._mascot_handle, False)
+
+    def drag_mascot(self) -> bool:
+        """Follows the cursor until the button is up. True if she moved."""
+        import mascot_brain as mb
+        hwnd = self._mascot_handle
+        with self._view_lock:
             rect = mb.get_window_rect(hwnd)
-            if brain is None:
-                sx, sy = (rect[0], rect[1]) if rect else (1200, 500)
-                brain = mb.MascotBrain(start_x=sx, start_y=sy, width=mw, height=mh)
-                if rect:
-                    last_pos = (rect[0], rect[1])
-            now = time.monotonic()
-            dt = now - last_t
-            last_t = now
-            mx, my = mb.get_cursor_pos()
-            work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
-            ## The window is somewhere we didn't put it: the user is dragging her
-            external_move = False
-            window_x = None
-            if rect and last_pos[0] is not None and (
-                abs(rect[0] - last_pos[0]) > 2 or abs(rect[1] - last_pos[1]) > 2
-            ):
-                external_move = True
-                window_x = rect[0]
-                last_pos = (rect[0], rect[1])
-            obs = mb.Observation(
-                screen_w=work_w,
-                screen_h=work_h,
-                taskbar_y=work_top + work_h,
-                work_left=work_left,
-                work_top=work_top,
-                mouse_x=mx,
-                mouse_y=my,
-                idle_s=mb.get_idle_seconds(),
-                dragging=external_move,
-                fullscreen=mb.is_foreground_fullscreen(hwnd),
-                window_x=window_x,
-                now=now,
-            )
-            dec = brain.step(obs, dt)
-            if dec.visible != last_visible:
-                last_visible = dec.visible
-                try:
-                    if dec.visible:
-                        self.mascot.show()
-                    else:
-                        self.mascot.hide()
-                except Exception:
-                    pass
-            if (dec.x, dec.y) != last_pos and dec.visible and mb.move_window(hwnd, dec.x, dec.y):
-                last_pos = (dec.x, dec.y)
-            motion = (dec.state, dec.facing)
-            if motion != last_motion:
-                last_motion = motion
-                wdir = dec.facing if dec.state == "walk" else None
-                self._js(self.mascot, f"coco.walk({json.dumps(wdir)})")
-            if dec.state != last_state:
-                prev_state, last_state = last_state, dec.state
-                if dec.state == "away":
-                    self._js(self.mascot, 'coco.sit("hands resting")')
-                elif prev_state == "away":
-                    self._js(self.mascot, "coco.stand()")
-                if dec.state == "bored":
-                    self._js(self.mascot, 'coco.react("dismissive")')
-            if dec.gaze != last_gaze and dec.visible:
-                last_gaze = dec.gaze
-                self._js(self.mascot, f"coco.gazeTo({dec.gaze[0]}, {dec.gaze[1]})")
-            time.sleep(0.08)
+            if self._drag in ("press", "move") or not self._revealed or not rect:
+                return False
+            moved = self._drag == "drop"   ## Pressed again before the tick saw the drop: the same drag
+            self._drag = "move" if moved else "press"
+        try:
+            start = last = mb.get_cursor_pos()
+            while mb.primary_button_down() and not self.core.stopping.is_set():
+                x, y = mb.get_cursor_pos()
+                if moved or abs(x - start[0]) > DRAG_SLOP_PX or abs(y - start[1]) > DRAG_SLOP_PX:
+                    with self._view_lock:
+                        if not self._revealed:   ## Hidden mid-drag
+                            break
+                        moved, self._drag = True, "move"
+                        if (x, y) != last:
+                            last = (x, y)
+                            mb.move_window(hwnd, rect[0] + x - start[0], rect[1] + y - start[1])
+                time.sleep(DRAG_TICK_S)
+        finally:
+            with self._view_lock:
+                self._drag = "drop" if moved else ""
+        return moved
+
+    ## ---------- when her page doesn't answer ----------
+    def _check_shape(self, now: float) -> None:
+        """Wanted on screen for SHAPE_WAIT_S with no shape: the window comes back, or you'd have nothing at all.
+        Runs apart from the tick, which a dead page blocks for good inside a page call, so it reads only what
+        the other threads keep up to date."""
+        import mascot_brain as mb
+        with self._view_lock:
+            showing = (self._switches, self._show_id)
+            wanted = self.mascot_mode and not self._revealed
+        if not wanted or mb.is_foreground_fullscreen(self._mascot_handle):   ## Behind a fullscreen app is as it should be
+            self._waiting = None
+        elif self._waiting is None or self._waiting[0] != showing:
+            self._waiting = (showing, now)
+        elif now - self._waiting[1] > SHAPE_WAIT_S:
+            self._waiting = None
+            logging.getLogger("coco.mascot").warning("The mascot page sent no outline; back to the window")
+            self.to_window(unanswered=showing)
+
+    def _shape_watch(self) -> None:
+        while not self.core.stopping.wait(SHAPE_CHECK_S):
+            try:
+                self._check_shape(self.clock())
+            except Exception:
+                logging.getLogger("coco.mascot").exception("Couldn't check on the mascot")
+
+    def _pause_apart(self) -> None:
+        """Pauses a mascot page that may never answer, on a thread that can be left behind. One at a time."""
+        if self._pausing is None or not self._pausing.is_alive():
+            self._pausing = threading.Thread(target=self._js, args=(self.mascot, "coco.pause(true)"), daemon=True)
+            self._pausing.start()
+
+    ## ---------- the mascot loop ----------
+    def _mascot_loop(self) -> None:
+        """Stage 4 roaming mascot: gaze, walking and unprompted actions, only while minimized to mascot."""
+        failed = set()
+        while not self.core.stopping.is_set():
+            try:
+                self._mascot_tick(self.clock())
+            except Exception as e:   ## One bad pass must not freeze her for the rest of the session
+                tb = e.__traceback__
+                while tb.tb_next:
+                    tb = tb.tb_next
+                where = (type(e), tb.tb_frame.f_code.co_filename, tb.tb_lineno)
+                if where not in failed:
+                    failed.add(where)
+                    logging.getLogger("coco.mascot").exception("The mascot loop failed; carrying on")
+            if self._sent.hwnd:
+                time.sleep(0.032)   ## Event.wait is too coarse on Windows for walking
+            else:
+                self._wake.wait(0.25)
+                self._wake.clear()
+
+    def _perch_lost(self, hwnd: int):
+        """The perch that is no longer where she sat on it (its window or the work area changed), else None.
+        Handle 0 is the taskbar."""
+        import mascot_brain as mb
+        perch = self._perch
+        if not perch:
+            return None
+        if mb.get_work_area(hwnd) != perch[2]:
+            return perch
+        if not perch[0]:
+            return None
+        rect = mb.get_window_rect(perch[0])
+        if rect and all(abs(a - b) <= 4 for a, b in zip(rect, perch[1], strict=True)):
+            return None
+        return perch
+
+    def _mascot_tick(self, now: float) -> None:
+        """One pass of the mascot loop: look, let the brain decide, and tell the page only what changed."""
+        import mascot_brain as mb
+        sent = self._sent
+        if not self.mascot_mode or self.mascot is None:
+            sent.hwnd = 0
+            return
+        events = getattr(self.mascot, "events", None)
+        if events and not events.loaded.is_set():
+            return   ## _js would drop what's sent, and it would be recorded as told
+        entering = not sent.hwnd
+        hwnd = sent.hwnd or self._mascot_hwnd()
+        if not hwnd:
+            return
+        rect = mb.get_window_rect(hwnd)
+        if not rect:
+            return
+        width, height = rect[2] - rect[0], rect[3] - rect[1]
+        if width != self.brain.width or height != self.brain.height:
+            with self._body_lock:
+                self.brain.resize(width, height)
+        if entering:   ## What the page was last told (seat, walk, gaze) is kept: it may need a stand()
+            with self._body_lock:
+                self.brain.reset(rect[0], now)
+                self._perch = None
+            sent.hwnd, sent.last_t, sent.tick, sent.lost = hwnd, now, 0, None
+            sent.fs_polls, sent.dragging = 0, False
+            sent.pos = (rect[0], rect[1])
+        with self._view_lock:
+            drag = self._drag
+            if drag == "drop":
+                self._drag = ""
+                if entering:   ## Left over from before you went back to the window
+                    drag = ""
+        if drag == "press":   ## Button down on her: she holds still
+            sent.last_t = now
+            return
+        dragging = drag in ("move", "drop")
+        dt = now - sent.last_t
+        sent.last_t = now
+        ## Poll slower OS signals every ~4th tick (~128 ms) while window moves run at ~30 Hz
+        if sent.tick % 4 == 0:
+            sent.mouse = mb.get_cursor_pos()
+            sent.idle_s = mb.get_idle_seconds()
+            sent.fs_polls = sent.fs_polls + 1 if mb.is_foreground_fullscreen(hwnd) else 0
+            sent.foreground = mb.foreground_window()
+            sent.lost = self._perch_lost(hwnd)
+        sent.tick += 1
+        work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
+        ## The OS moved her (a monitor went away, say): put her back
+        displaced = abs(rect[0] - sent.pos[0]) > 2 or abs(rect[1] - sent.pos[1]) > 2
+        ## Where you dragged her to, during the drag and on the first pass after it
+        window_x = rect[0] if dragging or sent.dragging else None
+        window_y = rect[1] if dragging or sent.dragging else None
+        sent.dragging = dragging
+        fg, fg_x, fg_y = sent.foreground
+        obs = mb.Observation(
+            screen_w=work_w,
+            screen_h=work_h,
+            taskbar_y=work_top + work_h,
+            work_left=work_left,
+            work_top=work_top,
+            mouse_x=sent.mouse[0],
+            mouse_y=sent.mouse[1],
+            idle_s=sent.idle_s,
+            dragging=dragging,
+            fullscreen=sent.fs_polls >= (FULLSCREEN_POLLS if sent.show_id == self._show_id else 1),
+            window_x=window_x,
+            window_y=window_y,
+            now=now,
+            busy=self.core.last_state[0] in ("thinking", "tool", "speaking", "waiting"),
+            foreground=fg,
+            fg_x=fg_x,
+            fg_y=fg_y,
+        )
+        with self._body_lock:
+            obs.perch_ok = sent.lost is None or sent.lost is not self._perch   ## A newer perch isn't lost
+            dec = self.brain.step(obs, dt)
+
+        shown = sent.show_id == self._show_id
+        presented = 0
+        if not dec.visible:
+            if shown:   ## A fullscreen app
+                self._conceal()
+                self._js(self.mascot, "coco.pause(true)")   ## No drawing behind it
+        elif not shown:
+            presented = self._present(hwnd, dec.x, dec.y)
+            if not presented:
+                return
+            sent.show_id, sent.pos = presented, (dec.x, dec.y)
+        elif not dragging and ((dec.x, dec.y) != sent.pos or displaced):
+            with self._view_lock:
+                if self.mascot_mode and not self._drag and mb.move_window(hwnd, dec.x, dec.y):
+                    sent.pos = (dec.x, dec.y)
+        if dec.sit != sent.seat:
+            sent.seat = dec.sit
+            self._js(self.mascot, f"coco.sit({json.dumps(dec.sit)})" if dec.sit else "coco.stand()")
+        walk = dec.facing if dec.state == "walk" else None
+        if walk != sent.walk:
+            sent.walk = walk
+            self._js(self.mascot, f"coco.walk({json.dumps(walk)})")
+        ## After the pose, so her first fresh frame already has it. Not if you went back to the window meanwhile
+        if presented and presented == self._show_id:
+            self._js(self.mascot, f"coco.pause(false, {presented})")
+        if not dec.visible:
+            return
+        if dec.gaze != sent.gaze:
+            sent.gaze = dec.gaze
+            x, y = dec.gaze or (None, None)
+            self._js(self.mascot, f"coco.gazeTo({json.dumps(x)}, {json.dumps(y)})")
+        if dec.cue:
+            kind, arg = dec.cue
+            if kind == "perch":
+                self.perch_on_window()
+            else:   ## fidget or react
+                self._js(self.mascot, f"coco.{kind}({json.dumps(arg)})")
+
+    def set_mascot_mode(self, mode: str) -> str:
+        """Toggle between 'idle' (autonomous roaming) and 'sitting' (crossed legs with gestures)."""
+        with self._body_lock:
+            got = self.brain.set_mode(mode, self.clock())
+        if self.mascot is not None:
+            self._js(self.mascot, f"coco.setMode({json.dumps(got)})")
+            if got == "sitting":
+                self._js(self.mascot, 'coco.sit("cross legged")')
+            else:
+                self._js(self.mascot, "coco.stand()")
+        return got
+
+    def handle_body_command(self, text: str) -> bool:
+        """Act on a body command (typed or spoken) without waiting on the LLM."""
+        import mascot_brain as mb
+        kind = mb.parse_body_command(text)
+        if not kind:
+            return False
+        if kind == "point":
+            return self.point_at_cursor()
+        if kind in ("sit_mode", "idle_mode"):
+            self.set_mascot_mode("sitting" if kind == "sit_mode" else "idle")
+            return True
+        if self.mascot_mode:   ## The brain owns her body; its next tick tells the page
+            if not self._mascot_hwnd():
+                return False
+            with self._body_lock:
+                if self.brain.state == "hidden":
+                    return False
+                if kind != "perch":
+                    return self.brain.command(kind, self.clock())
+                self.brain.attend(self.clock())
+            return self.perch_on_window()
+        call = {
+            "stop": "coco.walk(null)", "stand": "coco.stand()", "sit": 'coco.sit("hands resting")',
+            "walk": 'coco.walk("left")', "left": 'coco.walk("left")', "right": 'coco.walk("right")',
+            "front": 'coco.walk("front")', "back": 'coco.walk("back")',
+        }.get(kind)
+        if not call:
+            return False   ## Perching needs the mascot
+        self._js(self.main, call)
+        return True
+
+    def point_at_cursor(self) -> bool:
+        """"Point at this": she aims at the mouse cursor, as the mascot or from the main window."""
+        import mascot_brain as mb
+        import screen_point as sp
+        x, y = mb.get_cursor_pos()
+        if self.mascot_mode:
+            if not self._mascot_hwnd():
+                return False
+            with self._body_lock:
+                if not self.brain.command("stop", self.clock()):
+                    return False
+            return self.point_at_screen(x, y)
+        try:
+            hwnd = int(self.main.native.Handle.ToInt64())
+        except Exception:
+            return False
+        rect = mb.get_window_rect(hwnd)
+        if not rect:
+            return False
+        left, top, right, bottom = rect
+        her_w = int((right - left) * MAIN_HER_SHARE)
+        _, _, work_w, work_h = mb.get_work_area(hwnd)
+        dx, dy, dz = sp.aim_vector_from_screen(x, y, right - her_w, top, her_w, bottom - top, work_w, work_h)
+        self._js(self.main, f"coco.pointAt({dx}, {dy}, {dz})")
+        return True
 
     def point_at_screen(self, target_x: int, target_y: int) -> bool:
         """Aim Coco's pointing clip and gaze toward a screen pixel coordinate in mascot mode."""
@@ -880,36 +1231,53 @@ class App:
         if not rect:
             return False
         _, _, work_w, work_h = mb.get_work_area(hwnd)
-        mw, mh = self._mascot_size
         dx, dy, dz = sp.aim_vector_from_screen(
-            target_x, target_y, rect[0], rect[1], mw, mh, work_w, work_h
+            target_x, target_y, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1], work_w, work_h
         )
         self._js(self.mascot, f"coco.pointAt({dx}, {dy}, {dz})")
         return True
 
-    def perch_on_window(self, seat_offset_px: int = 120) -> bool:
-        """Sit Coco on the frontmost suitable window title bar, or the taskbar edge."""
+    def perch_on_window(self, seat_offset_px: int = SEAT_OFFSET_PX) -> bool:
+        """Sit Coco on the frontmost suitable window title bar, or the taskbar edge. seat_offset_px: at scale 1."""
         hwnd = self._mascot_hwnd()
-        if not hwnd:
+        if not hwnd or self.brain.state in ("hidden", "dragged"):
             return False
         import mascot_brain as mb
         import window_edges as we
-        work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
-        mw, mh = self._mascot_size
+        work = work_left, work_top, work_w, work_h = mb.get_work_area(hwnd)
+        mw, mh, scale = self.brain.width, self.brain.height, self.brain.scale
+        seat_offset_px, margin_px = round(seat_offset_px * scale), round(mb.MARGIN_PX * scale)
+        floor_y = max(work_top, work_top + work_h - mh)
         wins = we.enumerate_windows_win32(exclude_hwnd=hwnd)
         spots = we.find_sit_surfaces(
             wins, work_left=work_left, work_top=work_top, work_w=work_w, work_h=work_h,
             mascot_w=mw, mascot_h=mh, seat_offset_px=seat_offset_px,
         )
-        surface = spots[0] if spots else we.taskbar_ledge(work_left=work_left, work_top=work_top, work_w=work_w, work_h=work_h)
-        px, py = we.pick_perch_spot(
-            surface, work_left=work_left, work_top=work_top, work_w=work_w,
-            mascot_w=mw, mascot_h=mh, seat_offset_px=seat_offset_px,
-        )
-        if mb.move_window(hwnd, px, py):
-            self._js(self.mascot, 'coco.sit("hands resting")')
-            return True
-        return False
+
+        def place(surface):
+            return we.pick_perch_spot(
+                surface, work_left=work_left, work_top=work_top, work_w=work_w,
+                mascot_w=mw, mascot_h=mh, seat_offset_px=seat_offset_px, margin_px=margin_px,
+            )
+
+        for surface in spots:
+            px, py = place(surface)
+            sx, sy = px + mw // 2, surface.top
+            ## Skip a ledge she'd miss, or one a window in front covers: she'd be sitting on thin air. And one so low
+            ## that her toolbar would hang below the work area
+            if py <= floor_y and surface.left <= sx < surface.right and not any(
+                    w.left <= sx < w.right and w.top <= sy < w.bottom for w in wins[:wins.index(surface)]):
+                break
+        else:
+            surface = we.taskbar_ledge(work_left=work_left, work_top=work_top, work_w=work_w, work_h=work_h)
+            px, py = place(surface)
+            py = min(py, floor_y)   ## On the taskbar's edge at floor height, her toolbar within reach
+        with self._body_lock:
+            if self.brain.state in ("hidden", "dragged"):
+                return False
+            self._perch = (surface.hwnd, (surface.left, surface.top, surface.right, surface.bottom), work)
+            self.brain.perch(px, py, self.clock())   ## The ticks walk and lift her, so it can't look like a drag
+        return True
 
     def _js(self, w, call: str) -> None:
         if w is not None and w.events.loaded.is_set():
@@ -929,7 +1297,7 @@ class App:
         self.page_ready.set()
         return {"name": "Coco", "voice": self.voice_info(), "problems": self.problems,
                 "projects": [p["name"] for p in self.core.projects()], "avatar": avatar_url(),
-                "animations": animation_urls()}
+                "animations": animation_urls(), "state": list(self.core.last_state)}
 
     ## ---------- attaching files ----------
     PICK_TYPES = {
@@ -1017,59 +1385,125 @@ class App:
     def _make_mascot(self) -> None:
         """pywebview shows a transparent window whenever its page starts loading, even one made with hidden=True
         (edgechromium.on_navigation_start), so a mascot made at startup sat on the desktop all the time. She's made
-        when first needed instead, and kept hidden on any reload while the window is up."""
+        when first needed instead: off screen, then cut to nothing before she's moved into place."""
         import webview
+        if self.core.stopping.is_set():
+            return
         mw, mh = self._mascot_size
-        screen = webview.screens[0] if webview.screens else None
-        x = (screen.width - mw - 24) if screen else 1200
-        y = (screen.height - mh - 56) if screen else 500   ## Above the taskbar
-        self.mascot = webview.create_window(
-            "Coco (mascot)", url=str(UI / "mascot.html"), js_api=self._api, width=mw, height=mh, x=x, y=y,
+        mascot = webview.create_window(
+            "Coco (mascot)", url=str(UI / "mascot.html"), js_api=self._api, width=mw, height=mh,
+            x=OFFSCREEN_PX, y=OFFSCREEN_PX,
             frameless=True, transparent=True, on_top=True, easy_drag=False, focus=False)
-        self.mascot.events.shown += lambda: mascot_backdrop(self.mascot)
-        self.mascot.events.loaded += self._mascot_loaded
-        self.mascot.events.closed += self.quit
-        self.windows.append(self.mascot)
+        kept = False
+        try:
+            kept = self._set_up_mascot(mascot)
+        finally:   ## Half made, or you quit meanwhile: don't leave it on the desktop, or running after the app
+            if not kept:
+                with self._view_lock:
+                    self._mascot_handle = 0
+                try:
+                    mascot.destroy()
+                except Exception:
+                    pass
+
+    def _set_up_mascot(self, mascot) -> bool:
+        """False if the app is quitting: she isn't kept."""
+        import mascot_brain as mb
+        mascot.transparent = False   ## Its only use left: show and activate her on every navigation
+        try:
+            hwnd = int(mascot.native.Handle.ToInt64())
+        except Exception:
+            hwnd = 0   ## No shape can arrive, so SHAPE_WAIT_S brings the main window back
+        size_mascot(mascot, *self._mascot_size)   ## Still off screen. Before the region and the rectangle are used
+        with self._view_lock:
+            self._mascot_handle = hwnd
+            mb.set_window_region(hwnd)
+            rect = mb.get_window_rect(hwnd)
+            if rect:   ## Bottom right of the primary monitor, by her real (display-scaled) size
+                width, height = rect[2] - rect[0], rect[3] - rect[1]
+                left, top, work_w, work_h = mb.get_work_area()
+                margin = round(mb.MARGIN_PX * width / mb.MASCOT_WIDTH)
+                mb.move_window(hwnd, left + work_w - width - margin, max(top, top + work_h - height))
+        mascot_backdrop(mascot)
+        mascot.events.loaded += self._mascot_loaded
+        mascot.events.closed += self.quit
+        with self._view_lock:   ## With quit(): it either takes her with the rest, or she's never added
+            if self.core.stopping.is_set():
+                return False
+            self.windows.append(mascot)
+            self.mascot = mascot   ## Last, so the tick never sees a half-made window
+        return True
 
     def _mascot_loaded(self) -> None:
-        mascot_backdrop(self.mascot)
         if not self.mascot_mode:
-            self.mascot.hide()
+            self._conceal()
 
     def to_mascot(self) -> None:
+        with self._view_lock:
+            if self.mascot_mode:
+                return
+            self.mascot_mode = True
+            self._switches += 1
+            make = self.mascot is None and not self._making   ## Else the call already making her finishes the job
+            self._making = self._making or make
+        self._sync_main()
+        if make:
+            try:
+                self._make_mascot()
+                self._making = False
+            except Exception:   ## No mascot: without this you'd have no window at all. The next minimize tries again
+                self._making = False   ## Before to_window: a minimize from here on must make her itself
+                logging.getLogger("coco.mascot").exception("Couldn't make the mascot; back to the window")
+                self.to_window()
+        self._wake.set()   ## The tick shows her
+
+    def to_window(self, unanswered: tuple | None = None) -> None:
+        """unanswered: the (switches, show id) _check_shape gave up on. Nothing happens if either has moved on or a
+        shape has come since."""
+        with self._view_lock:
+            if not self.mascot_mode:
+                return
+            if unanswered and (self._revealed or unanswered != (self._switches, self._show_id)):
+                return
+            self.mascot_mode = False
+            self._switches += 1
+        self._conceal()   ## From here a late shape, drag move or show is refused
+        self._sync_main()
         if self.mascot_mode:
             return
-        self.mascot_mode = True
-        self._js(self.main, "coco.pause(true)")   ## One avatar drawing at a time (the GPU is the model's)
-        self._js(self.mascot, "coco.pause(false)")
-        self.main.hide()
-        if self.mascot is None:
-            self._make_mascot()
+        if unanswered:
+            self._pause_apart()   ## Waiting on that page here would end the checks
         else:
-            self.mascot.show()
+            self._js(self.mascot, "coco.pause(true)")   ## Last: a stuck mascot page can't block the main window
 
-    def to_window(self) -> None:
-        if not self.mascot_mode:
-            return
-        self.mascot_mode = False
-        self._js(self.mascot, "coco.pause(true)")
-        self._js(self.main, "coco.pause(false)")
-        if self.mascot is not None:
-            self.mascot.hide()
-        self.main.show()
-        self.main.restore()
+    def _sync_main(self) -> None:
+        """Shows or hides the main window to match mascot_mode. Done again if another thread switched meanwhile, so a
+        late call can't have the last word (no lock can be held across these calls)."""
+        while True:
+            with self._view_lock:
+                switches, mascot = self._switches, self.mascot_mode
+            if mascot:
+                self._js(self.main, "coco.pause(true)")   ## One avatar drawing at a time (the GPU is the model's)
+                self.main.hide()
+            else:
+                self.main.show()
+                self.main.restore()
+                self._js(self.main, "coco.pause(false)")
+            if switches == self._switches:
+                return
 
     def quit(self) -> None:
         if self.core.stopping.is_set() and not self.windows:
             return
         self.core.stopping.set()
         self.core.inputs.put(("eof", ""))
-        for w in list(self.windows):
+        with self._view_lock:   ## stopping is set, so no window is added after this (see _set_up_mascot)
+            windows, self.windows = self.windows, []
+        for w in windows:
             try:
                 w.destroy()
             except Exception:
                 pass
-        self.windows = []
 
     def _dark_title_bar(self) -> None:
         """Windows 11: a dark espresso caption that matches the page (DwmSetWindowAttribute). Harmless elsewhere."""
@@ -1101,6 +1535,7 @@ class App:
         self.main.events.closed += self.quit
         threading.Thread(target=self._sender, daemon=True).start()
         threading.Thread(target=self._mascot_loop, daemon=True).start()
+        threading.Thread(target=self._shape_watch, daemon=True).start()
         ## The job server the Chrome extension talks to (fills, logs applications): runs while she does
         try:
             import job_apply_server

@@ -18,6 +18,59 @@ except ImportError:   ## pragma: no cover
     sync_playwright = None
 
 
+## A bare VRM (humanoid bones only) and startAvatar on it with stand-in clips under the real names, a seeded rng and a
+## clock that only moves in adv(), so nothing depends on coco.vrm, anims/ or real time
+STAGE = r"""
+window.clipNames = ['idle - Composed Still', 'fidget - Glove Check', 'fidget - Cuff Adjust',
+    'talk - Composed Dismiss', 'talk - Composed Head Shake', 'talk - Composed Side To Side', 'talk - Composed Thoughtful Nod',
+    'listen - Composed Nod', 'listen - Composed Agree',
+    'react - Brief Nod Greet', 'react - Curious Tilt', 'react - Dry Chuckle', 'react - Sarcastically Looking Away',
+    'react - Sarcastically Nodding Head Yes', 'react - Shaking Head No Annoyed', 'react - Shaking Head No Dismissively',
+    'react - Sighing In Relief', 'react - Whatever Gesture',
+    'point - Casual Point Left', 'point - Casual Point Right', 'point - Subtle Side Point',
+    'sit - Little Girl Sitting On A Bench Swinging Her Legs', 'sit - Sitting And Impatiently Waiting',
+    'sit - Sitting And Talking To Another Person 2', 'sit - Sitting And Talking To Another Person',
+    'sit - Sitting Cross Legged', 'sit - Sitting In Chair Hands Resting On Thighs', 'sit - Sitting To Standing',
+    'sit - Standing To Sitting Transition', 'walk - Composed Walk', 'walk - Composed Stop Walking'];
+window.seeded = a => () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+window.stage = async (seed = 1, extra = {}, css = 'width:20px;height:40px') => {
+    const T = await import('./vendor/three-vrm-bundle.js');
+    const { startAvatar } = await import('./avatar.js');
+    const real = T.AnimationMixer.prototype.clipAction, actions = {};   // By clip name, to read weights
+    T.AnimationMixer.prototype.clipAction = function (clip, ...rest) { return (actions[clip.name] = real.call(this, clip, ...rest)); };
+    const nodes = [], bones = {};
+    const add = (bone, parent, t) => { nodes.push({ name: 'J_' + bone, translation: t });
+        if (parent !== null) (nodes[bones[parent].node].children ||= []).push(nodes.length - 1);
+        bones[bone] = { node: nodes.length - 1 }; };
+    add('hips', null, [0, 0.9, 0]); add('spine', 'hips', [0, 0.12, 0]); add('neck', 'spine', [0, 0.36, 0]);
+    add('head', 'neck', [0, 0.1, 0]);
+    for (const [side, x] of [['left', 1], ['right', -1]]) {
+        add(side + 'UpperArm', 'spine', [0.16 * x, 0.3, 0]); add(side + 'LowerArm', side + 'UpperArm', [0.22 * x, 0, 0]);
+        add(side + 'Hand', side + 'LowerArm', [0.22 * x, 0, 0]); add(side + 'UpperLeg', 'hips', [0.09 * x, -0.05, 0]);
+        add(side + 'LowerLeg', side + 'UpperLeg', [0, -0.4, 0]); add(side + 'Foot', side + 'LowerLeg', [0, -0.4, 0]);
+    }
+    const json = { asset: { version: '2.0' }, extensionsUsed: ['VRMC_vrm'], scene: 0, scenes: [{ nodes: [0] }], nodes,
+        extensions: { VRMC_vrm: { specVersion: '1.0', meta: { name: 'Mini', authors: ['test'], licenseUrl: 'https://vrm.dev/licenses/1.0/' },
+                                  humanoid: { humanBones: bones },
+                                  expressions: { preset: { blink: {} } },
+                                  lookAt: { type: 'bone', offsetFromHeadBone: [0, 0, 0] } } } };
+    document.body.innerHTML = `<canvas style="${css}"></canvas>`;
+    let now = 1000;
+    const av = await startAvatar(document.querySelector('canvas'), URL.createObjectURL(new Blob([JSON.stringify(json)])),
+        { clips: clipNames.map(n => 'avatar/anims/' + encodeURIComponent(n) + '.fbx'), fidgets: false,
+          clock: () => now, rng: seeded(seed), ...extra });
+    const adv = async (s, each) => { for (let i = 0; i < Math.round(s * 10); i++) {
+        const f = av.frames; now += 100;
+        while (av.frames === f) await new Promise(requestAnimationFrame);
+        if (each) each((i + 1) / 10); } };
+    await adv(0.5);
+    const jump = s => { now += s * 1000; };   // Cooldowns read the clock: no frames needed to pass them
+    return { av, adv, jump, actions, T, weight: n => actions[n] && actions[n].isScheduled() ? actions[n].getEffectiveWeight() : 0 };
+};
+"""
+
+
 @unittest.skipIf(sync_playwright is None, "playwright not installed")
 class Avatar(unittest.TestCase):
     @classmethod
@@ -518,6 +571,167 @@ class Avatar(unittest.TestCase):
         self.assertTrue(all(len(l) == 1 and 0.008 <= l[0][1] <= 0.015 for l in got["locks"]), got["locks"])
         self.assertTrue(got["lockLast"])                         ## off the brown lock beside it, after her body,
         self.assertFalse(got["lockSelf"])                        ## and the lock itself isn't pushed by its own guard
+
+    def test_coat_cloth_xpbd_prevents_thigh_clipping(self):
+        """createCoatCloth runs XPBD vertex cloth on the lower coat with full-radius capsules and hair separation."""
+        got = self.page.evaluate("""async () => {
+            const T = await import('./vendor/three-vrm-bundle.js');
+            const { addBodyColliders, addSkirtColliders, calmFrontStrands, createSpringStepper, springFrontStrands } = await import('./body.js');
+            const { createCoatCloth } = await import('./coat_cloth.js');
+            const loader = new T.GLTFLoader();
+            loader.register(p => new T.VRMLoaderPlugin(p));
+            const vrm = (await loader.loadAsync('./avatar/coco.vrm')).userData.vrm;
+            T.VRMUtils.removeUnnecessaryVertices(vrm.scene);
+            if (T.VRMUtils.combineSkeletons) T.VRMUtils.combineSkeletons(vrm.scene);
+            T.VRMUtils.rotateVRM0(vrm);
+            vrm.scene.updateMatrixWorld(true);
+            springFrontStrands(T, vrm);
+            addBodyColliders(T, vrm);
+            addSkirtColliders(T, vrm);
+            calmFrontStrands(vrm);
+            const springs = createSpringStepper(vrm);
+            const cloth = createCoatCloth(T, vrm);
+            springs.settle(0.5);
+            cloth.settle(0.8, true);
+            const pushed = cloth.pushHair();
+            return {
+                verts: cloth.vertexCount,
+                particles: cloth.particleCount,
+                stretch: cloth.stretchCount,
+                bend: cloth.bendCount,
+                capsules: cloth.capsuleCount,
+                restPens: cloth.countLegPenetrations(),
+                pushed,
+            };
+        }""")
+        self.assertGreater(got["verts"], 300)                    ## Lower coat skirt vertices
+        self.assertGreater(got["stretch"], 500)                  ## Real mesh edge constraints
+        self.assertGreater(got["bend"], 500)                     ## Real bending constraints
+        self.assertGreaterEqual(got["capsules"], 10)             ## Full-radius body/leg/arm capsules
+        self.assertLessEqual(got["restPens"], 3)                 ## Clean standing separation
+
+    @unittest.skipUnless(MODEL.exists(), "no avatar model here (ui/avatar/coco.vrm is git-ignored)")
+    def test_unified_physics_stability_and_velocity_neutral_push_hair(self):
+        """createPhysics unifies hair + coat cloth at 1/120 s, retires CoatSkirt, clamps jitter, and keeps pushHair velocity-neutral."""
+        got = self.page.evaluate("""async () => {
+            const T = await import('./vendor/three-vrm-bundle.js');
+            const { createPhysics } = await import('./physics.js');
+            const loader = new T.GLTFLoader();
+            loader.register(p => new T.VRMLoaderPlugin(p));
+            const vrm = (await loader.loadAsync('./avatar/coco.vrm')).userData.vrm;
+            T.VRMUtils.removeUnnecessaryVertices(vrm.scene);
+            if (T.VRMUtils.combineSkeletons) T.VRMUtils.combineSkeletons(vrm.scene);
+            T.VRMUtils.rotateVRM0(vrm);
+            vrm.scene.updateMatrixWorld(true);
+
+            const physics = createPhysics(T, vrm);
+            physics.settle(0.8, true);
+            const initStats = physics.stats();
+            const remainingSkirt = [...vrm.springBoneManager.joints].filter(j => /CoatSkirt/.test(j.bone.name)).length;
+            const standingPens = physics.countLegPenetrations();
+            const standingStretch = physics.maxStretchRatio();
+            const standingNaN = physics.hasNaN();
+
+            // Variable frame-delta jitter/hitch stress test
+            const dts = [1/120, 1/30, 0.05, 0.1, 1/60, 0.08, 1/24];
+            let maxSubstepsSeen = 0;
+            let maxJitterStretch = 0;
+            let jitterNaN = false;
+            const lLeg = vrm.humanoid.getNormalizedBoneNode('leftUpperLeg');
+            const rLeg = vrm.humanoid.getNormalizedBoneNode('rightUpperLeg');
+            for (let i = 0; i < dts.length; i++) {
+                const swing = (i % 2 === 0 ? 0.25 : -0.25);
+                if (lLeg) lLeg.rotation.x = swing;
+                if (rLeg) rLeg.rotation.x = -swing;
+                vrm.humanoid.update();
+                vrm.scene.updateMatrixWorld(true);
+                const sub = physics.step(dts[i]);
+                maxSubstepsSeen = Math.max(maxSubstepsSeen, sub);
+                maxJitterStretch = Math.max(maxJitterStretch, physics.maxStretchRatio());
+                if (physics.hasNaN()) jitterNaN = true;
+            }
+
+            // Walking pose check (swung legs)
+            if (lLeg) lLeg.rotation.x = 0.45;
+            if (rLeg) rLeg.rotation.x = -0.45;
+            vrm.humanoid.update();
+            vrm.scene.updateMatrixWorld(true);
+            for (let i = 0; i < 30; i++) physics.step(1 / 60);
+            const walkPens = physics.countLegPenetrations();
+            const walkStretch = physics.maxStretchRatio();
+            const walkNaN = physics.hasNaN();
+
+            // Check velocity-neutral pushHair(): place a hair joint inside the coat shell with a small velocity
+            const cloth = physics.coatCloth;
+            const hairJoint = [...vrm.springBoneManager.joints].find(j => /Hair/.test(j.bone.name) && j._currentTail && j._prevTail);
+            let pushed = 0, velDelta = -1;
+            if (hairJoint && cloth) {
+                const hips = vrm.humanoid.getRawBoneNode('hips');
+                const targetWorld = hips.getWorldPosition(new T.Vector3()).add(new T.Vector3(0.01, -0.05, 0.01));
+                const toLocal = m => hairJoint.center
+                    ? targetWorld.clone().applyMatrix4(hairJoint._getMatrixWorldToCenter ? hairJoint._getMatrixWorldToCenter() : new T.Matrix4())
+                    : targetWorld.clone();
+                const insidePos = toLocal();
+                hairJoint._currentTail.copy(insidePos);
+                hairJoint._prevTail.copy(insidePos).add(new T.Vector3(0.002, -0.001, 0.001));
+                const speedBefore = hairJoint._currentTail.distanceTo(hairJoint._prevTail);
+                pushed = cloth.pushHair();
+                const speedAfter = hairJoint._currentTail.distanceTo(hairJoint._prevTail);
+                velDelta = Math.abs(speedAfter - speedBefore);
+            }
+
+            // Teleport guard check
+            const hipsNorm = vrm.humanoid.getNormalizedBoneNode('hips');
+            const resetsBefore = physics.stats().teleportResets;
+            if (hipsNorm) {
+                hipsNorm.position.x += 0.5;
+                vrm.humanoid.update();
+                vrm.scene.updateMatrixWorld(true);
+                physics.step(1 / 60);
+            }
+            const resetsAfter = physics.stats().teleportResets;
+            const postTeleportNaN = physics.hasNaN();
+            const postTeleportStretch = physics.maxStretchRatio();
+
+            return {
+                initStats,
+                capsuleLen: physics.capsules.length,
+                remainingSkirt,
+                standingPens,
+                standingStretch,
+                standingNaN,
+                maxSubstepsSeen,
+                maxJitterStretch,
+                jitterNaN,
+                walkPens,
+                walkStretch,
+                walkNaN,
+                pushed,
+                velDelta,
+                resetsBefore,
+                resetsAfter,
+                postTeleportNaN,
+                postTeleportStretch,
+            };
+        }""")
+        self.assertTrue(got["initStats"]["hasCloth"])
+        self.assertGreaterEqual(got["initStats"]["deactivatedCoatJoints"], 14)
+        self.assertEqual(got["remainingSkirt"], 0)
+        self.assertGreaterEqual(got["capsuleLen"], 10)
+        self.assertFalse(got["standingNaN"])
+        self.assertLessEqual(got["standingPens"], 3)
+        self.assertLessEqual(got["standingStretch"], 1.25)
+        self.assertLessEqual(got["maxSubstepsSeen"], 8)
+        self.assertLessEqual(got["maxJitterStretch"], 1.25)
+        self.assertFalse(got["jitterNaN"])
+        self.assertLessEqual(got["walkPens"], 5)
+        self.assertLessEqual(got["walkStretch"], 1.25)
+        self.assertFalse(got["walkNaN"])
+        self.assertGreaterEqual(got["pushed"], 1)
+        self.assertLess(got["velDelta"], 1e-5)
+        self.assertGreater(got["resetsAfter"], got["resetsBefore"])
+        self.assertFalse(got["postTeleportNaN"])
+        self.assertLessEqual(got["postTeleportStretch"], 1.25)
 
     def _synthetic_vrm_js(self):
         """JS helper that builds a genuine VRM 1.0 model via GLTFLoader + VRMLoaderPlugin, with front white strands,
@@ -1311,6 +1525,351 @@ class Avatar(unittest.TestCase):
         self.assertGreater(got["during"]["oh"], 0.2)
         self.assertAlmostEqual(got["during"]["aa"], 0.0, places=2)
         self.assertAlmostEqual(got["after"]["ih"], 0.0, places=2)
+
+    ## ---------- reactivity (docs/tickets/coco-reactivity.md) ----------
+    def staged(self, body):
+        """Runs body with { av, adv, jump, actions, weight } from STAGE."""
+        self.serve_clips()
+        self.page.add_script_tag(content=STAGE)
+        return self.page.evaluate("async () => { const { av, adv, jump, actions, weight } = await stage(); " + body + " }")
+
+    def test_c3_a_reaction_clip_belongs_to_its_emotion(self):
+        ## Through av.react alone, so this also runs against a page that plays the clip at once
+        got = self.staged("""
+            const out = [];
+            for (const tag of ['sarcastic', 'dismissive', 'amused', 'sarcastic', 'curious', 'dismissive']) {
+                av.react(tag);
+                out.push([tag, av.body.pending || av.body.accent]);
+                jump(61); await adv(3);
+            }
+            return out;""")
+        words = {"sarcastic": ("Sarcastically", "Whatever"), "dismissive": ("Dismissively", "Annoyed"),
+                 "amused": ("Chuckle",), "curious": ("Curious",)}
+        for tag, clip in got:
+            self.assertTrue(clip and any(w in clip for w in words[tag]), (tag, clip, got))
+
+    def test_c3_c4_the_gate_over_many_reactions(self):
+        got = self.page.evaluate("""async () => {
+            const m = await import('./moves.js');
+            let a = 7; const rng = () => (a = (a * 16807) % 2147483647) / 2147483647;
+            const clips = ['Brief Nod Greet', 'Curious Tilt', 'Dry Chuckle', 'Sarcastically Looking Away',
+                'Sarcastically Nodding Head Yes', 'Shaking Head No Annoyed', 'Shaking Head No Dismissively',
+                'Sighing In Relief', 'Whatever Gesture'].map(n => ({ name: 'react - ' + n }));
+            const tags = ['sarcastic', 'amused', 'dismissive', 'relieved', 'greet', 'curious'];
+            const hints = Object.fromEntries(Object.keys(m.REACT_HINTS).map(t => [t, m.reactClips(clips, t).map(c => c.name)]));
+            const gate = m.createReactGate(rng), apart = [];
+            for (let i = 0; i < 200; i++) {
+                const tag = tags[Math.floor(rng() * 6)], got = gate.ask(tag, clips, i * 61);
+                apart.push([tag, got && got.clip.name]);
+            }
+            const dense = m.createReactGate(rng), hits = [];
+            for (let t = 0; t < 1200; t += 0.5) {
+                const got = dense.ask(tags[Math.floor(rng() * 6)], clips, t);
+                if (got) hits.push([got.at - t, got.at, got.clip.name]);
+            }
+            return { hints, apart, hits };
+        }""")
+        for tag, clip in got["apart"]:
+            self.assertIn(clip, got["hints"][tag])
+        for tag, names in got["hints"].items():
+            played = [c for t, c in got["apart"] if t == tag]
+            for i in range(0, len(played) - len(names) + 1, len(names)):   ## All of them before any repeat
+                self.assertEqual(sorted(played[i:i + len(names)]), sorted(names), tag)
+        hits = got["hits"]
+        self.assertGreater(len(hits), 50)
+        self.assertTrue(all(0.3 <= d <= 0.8 for d, _, _ in hits))
+        self.assertTrue(all(b[1] - a[1] >= 12 for a, b in zip(hits, hits[1:])))
+        for i, (_, at, name) in enumerate(hits):
+            self.assertFalse([h for h in hits[i + 1:] if h[2] == name and h[1] - at < 60], name)
+
+    def test_c4_a_reaction_starts_late_and_a_dropped_one_never_replays(self):
+        got = self.staged("""
+            const out = {};
+            av.react('greet');
+            out.atOnce = av.body.accent;
+            await adv(0.2); out.at02 = av.body.accent;
+            await adv(0.8); out.at1 = av.body.accent;
+            av.react('curious'); out.within12 = av.body.pending;
+            await adv(3); jump(15);
+            for (const [name, interrupt, undo] of [['sit', () => av.sit(), () => av.stand()],
+                    ['walk', () => av.walk('left'), () => av.walk(null)],
+                    ['pause', () => av.pause(true), () => av.pause(false)]]) {
+                const tag = { sit: 'curious', walk: 'amused', pause: 'relieved' }[name];
+                av.react(tag); const pending = av.body.pending;
+                interrupt(); await adv(name === 'pause' ? 0 : 0.2); undo();
+                let played = false;
+                await adv(5, () => { played ||= !!av.body.accent; });
+                out[name] = { pending: !!pending, played };
+                jump(15);
+            }
+            av.pause(true);
+            out.paused = [av.react('dismissive'), av.listen(), av.fidget(), av.pointAt(0.5, 0)];
+            av.pause(false);
+            let late = false;
+            await adv(3, () => { late ||= !!(av.body.accent || av.body.pending); });
+            out.late = late;
+            return out;""")
+        self.assertEqual((got["atOnce"], got["at02"]), (None, None))
+        self.assertEqual(got["at1"], "react - Brief Nod Greet.fbx")
+        self.assertIsNone(got["within12"])
+        for name in ("sit", "walk", "pause"):
+            self.assertEqual(got[name], {"pending": True, "played": False}, name)
+        self.assertEqual((got["paused"], got["late"]), ([False] * 4, False))
+
+    def test_c6_talk_gestures_are_spaced_and_never_twice_running(self):
+        got = self.staged("""
+            av.setState('speaking');
+            const starts = []; let prev = null;
+            const watch = off => t => { const a = av.body.accent; if (a && a !== prev) starts.push([off + t, a]); prev = a; };
+            await adv(20, watch(0));
+            av.setState('tool'); await adv(1, watch(20)); av.setState('speaking');
+            await adv(40, watch(21));
+            const ends = {};
+            return starts;""")
+        self.assertGreaterEqual(len(got), 3)
+        self.assertTrue(all(name.startswith("talk - ") for _, name in got), got)
+        self.assertTrue(all(a[1] != b[1] for a, b in zip(got, got[1:])), got)
+        self.assertTrue(all(b[0] - a[0] >= 5 for a, b in zip(got, got[1:])), got)
+
+    def test_c9_no_fidget_while_seated_or_walking(self):
+        got = self.staged("""
+            const out = {};
+            av.sit(); await adv(1); out.seated = av.fidget('glove');
+            av.stand(); await adv(1);
+            av.walk('left'); await adv(1); out.walking = av.fidget('glove');
+            av.walk(null); out.stopping = av.fidget('glove');
+            await adv(2); out.standing = av.fidget('glove'); out.clip = av.body.accent;
+            return out;""")
+        self.assertEqual(got, {"seated": False, "walking": False, "stopping": False, "standing": True,
+                               "clip": "fidget - Glove Check.fbx"})
+
+    def test_c8_c21_seated_clips_and_talking_while_seated(self):
+        got = self.staged("""
+            const m = await import('./moves.js');
+            const clips = clipNames.filter(n => n.startsWith('sit')).map(name => ({ name }));
+            const out = { resting: m.seatedClips(clips).map(c => c.name), talk: m.seatedTalkClips(clips).map(c => c.name), sat: [] };
+            for (const hint of ['hands resting', 'cross legged', 'impatiently', 'little girl', 'standing', 'talking']) {
+                av.sit(hint); await adv(1); out.sat.push(av.body.clip);
+            }
+            av.setState('speaking'); await adv(2); out.speaking = [av.body.clip, av.body.seated, av.body.accent];
+            av.setState('thinking'); await adv(2); out.thinking = [av.body.role, av.body.seated];
+            av.setState('idle'); await adv(2); out.after = av.body.clip;
+            return out;""")
+        self.assertEqual(sorted(got["resting"]), ["sit - Sitting And Impatiently Waiting", "sit - Sitting Cross Legged",
+                                                  "sit - Sitting In Chair Hands Resting On Thighs"])
+        self.assertEqual(got["talk"], ["sit - Sitting And Talking To Another Person 2"])   ## The one that faces you
+        for clip in got["sat"]:
+            self.assertIn(clip.removesuffix(".fbx"), got["resting"])
+        self.assertEqual(len(set(got["sat"][:3])), 3)
+        self.assertEqual(got["speaking"], ["sit - Sitting And Talking To Another Person 2.fbx", True, None])
+        self.assertEqual(got["thinking"], ["sit", True])
+        self.assertIn(got["after"].removesuffix(".fbx"), got["resting"])
+
+    def test_c12_eyes_arrive_after_her_head(self):
+        got = self.page.evaluate("""async () => {
+            const { createGaze } = await import('./moves.js');
+            const reach = (fps, clipEyes) => {
+                const g = createGaze(); let head = 0, eyes = 0;
+                for (let i = 1; i <= fps * 4; i++) {
+                    const t = i / fps;
+                    g.look(1, 0, t); g.step(t, 1 / fps, clipEyes, !!clipEyes);
+                    if (!head && g.head.x.x >= 0.9) head = t;
+                    if (!eyes && g.eyes.x.x >= 0.9) eyes = t;
+                }
+                return [head, eyes];
+            };
+            const moving = createGaze();   // A goal that keeps changing: her eyes still set off
+            for (let i = 1; i <= 30; i++) { moving.look(i / 30, 0, i / 30); moving.step(i / 30, 1 / 30, null, false); }
+            return { fast: reach(30), slow: reach(10), clip: reach(30, { x: 1, y: 0 }), moving: moving.eyes.x.x };
+        }""")
+        for head, eyes in (got["fast"], got["slow"]):
+            self.assertTrue(0 < head < eyes, (head, eyes))
+        self.assertLess(got["clip"][1], got["fast"][1])   ## A fidget's eye hint still leads
+        self.assertGreater(got["moving"], 0.2)
+
+    def test_c13_point_picks_by_side_and_looks_after_the_arm(self):
+        got = self.staged("""
+            const eyes = () => av.vrm.lookAt.target.position.x;
+            av.gazeTo(0, 0); await adv(3);
+            const before = eyes();
+            av.pointAt(0.8, 0); const left = av.body.accent;
+            await adv(0.3); const early = Math.abs(eyes() - before);
+            await adv(1.5); const later = eyes() - before;
+            av.pointAt(-0.6, 0); const right = av.body.accent;
+            av.sit(); av.pointAt(0.8, 0);
+            return { left, right, early, later, seatedPoint: av.body.accent };""")
+        self.assertEqual((got["left"], got["right"]), ("point - Casual Point Left.fbx", "point - Casual Point Right.fbx"))
+        self.assertLess(got["early"], 0.02)
+        self.assertGreater(got["later"], 0.1)
+        self.assertEqual(got["seatedPoint"], "point - Casual Point Left.fbx")
+
+    def test_c15_listen_once_when_addressed_and_not_from_the_state(self):
+        got = self.staged("""
+            let nodded = false;
+            av.setState('listening', 'talk now'); await adv(20, () => { nodded ||= !!av.body.accent; });
+            av.setState('listening', 'wake'); await adv(20, () => { nodded ||= !!av.body.accent; });
+            const first = av.listen(); await adv(1); const clip = av.body.accent;
+            await adv(3); const soon = av.listen();
+            await adv(6); return { nodded, first, clip, soon, again: av.listen() };""")
+        self.assertEqual((got["nodded"], got["first"], got["soon"], got["again"]), (False, True, False, True))
+        self.assertTrue(got["clip"].startswith("listen - "))
+
+    def test_c20_a_reaction_eases_an_accent_out(self):
+        ## The stand-in clip is under 1 s: stretched to 8 s, so only the reaction can end the accent this soon
+        got = self.staged("""
+            const old = 'fidget - Glove Check.fbx';
+            av.fidget('glove'); const clip = actions[old].getClip(); await adv(3);
+            clip.duration = 8; av.fidget('glove'); await adv(1);
+            const before = weight(old);
+            av.react('greet');
+            const trace = [];
+            await adv(2, () => trace.push([weight(old), weight('react - Brief Nod Greet.fbx')]));
+            return { before, trace };""")
+        trace = got["trace"]
+        self.assertGreater(got["before"], 100)   ## Weight w is a share of w/(1+w): she was fully in it
+        start = next(i for i, (_, new) in enumerate(trace) if new > 0)
+        self.assertTrue(all(w > 100 for w, _ in trace[:start]), trace)
+        fading = [w for w, _ in trace[start:] if w > 0.001]
+        self.assertGreaterEqual(len(fading), 3, trace)          ## 0.1 s frames: at least 0.3 s of fade
+        self.assertEqual(trace[-1][0], 0)
+
+    def test_a_point_is_not_replaced_by_a_reaction_or_a_nod_and_costs_neither(self):
+        got = self.staged("""
+            const point = 'point - Casual Point Left.fbx';
+            av.pointAt(0.8, 0, 0.75, 8); await adv(1);
+            const during = [av.react('curious'), av.listen(), av.body.pending];
+            await adv(2); const held = [av.body.accent, weight(point)];
+            await adv(6); const over = av.body.accent;
+            const nod = [av.listen(), av.body.pending]; await adv(1.5);
+            av.react('curious');   // Under 12 s since the first: allowed only if that one cost nothing
+            return { during, held, over, nod, later: av.body.pending };""")
+        self.assertEqual(got["during"], [True, False, None])   ## The face may change; no clip is queued
+        self.assertEqual(got["held"][0], "point - Casual Point Left.fbx")
+        self.assertGreater(got["held"][1], 100)
+        self.assertIsNone(got["over"])
+        self.assertTrue(got["nod"][0] and got["nod"][1].startswith("listen - "), got["nod"])
+        self.assertEqual(got["later"], "react - Curious Tilt.fbx")
+
+    def test_the_same_point_again_keeps_her_arm_up(self):
+        got = self.staged("""
+            const name = 'point - Casual Point Left.fbx';
+            av.pointAt(0.8, 0); const clip = actions[name].getClip(); await adv(3);
+            clip.duration = 8;
+            const share = () => { const w = weight(name); return w / (1 + w); };
+            const out = [];
+            for (const wait of [4, 7.7]) {   // Holding, then part way through lowering
+                av.pointAt(0.8, 0); await adv(wait);
+                const before = share(); av.pointAt(0.8, 0);
+                let low = 1; const time = actions[name].time;
+                await adv(1, () => { low = Math.min(low, share()); });
+                out.push({ before, low, time, accent: av.body.accent });
+                await adv(10);
+            }
+            return out;""")
+        for again in got:
+            self.assertGreater(again["before"], 0.2, got)
+            self.assertGreaterEqual(again["low"], again["before"] - 0.01, got)
+            self.assertEqual(again["accent"], "point - Casual Point Left.fbx")
+        self.assertGreater(got[0]["time"], 2, got)   ## Back to the hold, not to the start of the clip
+
+    ## ---------- the mascot's outline and framing (docs/tickets/mascot-overhaul.md) ----------
+    def test_c10_shift_is_infinite_first_then_zero_while_still_and_above_zero_when_a_hand_moves(self):
+        self.page.add_script_tag(content=STAGE)
+        got = self.page.evaluate("""async () => {
+            const shifts = [], gls = [];
+            const { av, adv } = await stage(1, { clips: [], view: 'full',
+                onFrame: (gl, s) => { shifts.push(s === Infinity ? 'inf' : s); gls.push(!!gl.readPixels); } },
+                'width:320px;height:430px');
+            const first = shifts[0];
+            av.vrm.humanoid.autoUpdateHumanBones = false;   // Hold the bones where they are: only what we move moves
+            await adv(0.3);
+            let n = shifts.length; await adv(0.5);
+            const still = shifts.slice(n);
+            const moved = [];
+            for (const name of ['leftHand', 'rightHand']) {
+                av.vrm.humanoid.getRawBoneNode(name).position.y += 0.1;
+                n = shifts.length; await adv(0.1);
+                moved.push(shifts.slice(n)[0]);
+            }
+            n = shifts.length; await adv(0.2);
+            const after = shifts.slice(n);
+            av.pause(true); n = shifts.length;
+            for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+            const paused = shifts.length - n;
+            av.pause(false);
+            document.querySelector('canvas').style.height = '400px';
+            await new Promise(r => setTimeout(r, 100));
+            n = shifts.length; await adv(0.3);
+            return { first, still, moved, after, paused, resized: shifts.slice(n - 1), gl: gls.every(Boolean) };
+        }""")
+        self.assertEqual(got["first"], "inf")
+        self.assertTrue(got["still"] and max(got["still"]) < 0.01, got["still"])
+        self.assertTrue(all(s > 3 for s in got["moved"]), got["moved"])   ## 10 cm is many CSS px at this size
+        self.assertLess(max(got["after"]), 0.01)
+        self.assertEqual(got["paused"], 0)
+        self.assertIn("inf", got["resized"])
+        self.assertTrue(got["gl"])
+
+    def test_box_height_adds_room_without_moving_or_resizing_her(self):
+        self.page.add_script_tag(content=STAGE)
+        got = self.page.evaluate("""async () => {
+            const shoot = async (css, extra) => {
+                let box = null, mesh = null;
+                const { av, adv, T } = await stage(1, { clips: [], view: 'full', pixelRatio: 1, ...extra, onFrame: gl => {
+                    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
+                    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                    let x0 = w, x1 = -1, y0 = h, y1 = -1;
+                    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (px[(y * w + x) * 4 + 3] > 64) {
+                        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, h - 1 - y); y1 = Math.max(y1, h - 1 - y);
+                    }
+                    box = [x0, y0, x1, y1];
+                } }, css);
+                mesh = new T.Mesh(new T.SphereGeometry(0.2, 32, 16), new T.MeshBasicMaterial({ color: 0xffffff }));
+                mesh.scale.set(0.8, 1.5, 0.1);
+                mesh.position.set(0.1, 0.8, 0);
+                av.vrm.scene.parent.add(mesh);
+                await adv(0.2);
+                av.pause(true);
+                return { box, fov: av.camera.fov, at: [[0, 0, 0], [0.4, 1.5, 0], [-0.3, 0.2, 0.2]].map(p => {
+                    const v = new T.Vector3(...p).project(av.camera);
+                    const c = document.querySelector('canvas');
+                    return [(v.x + 1) / 2 * c.clientWidth, (1 - v.y) / 2 * c.clientHeight];
+                }) };
+            };
+            return { plain: await shoot('width:320px;height:350px', {}),
+                     tall: await shoot('width:320px;height:430px', { boxHeight: 350 }),
+                     same: await shoot('width:320px;height:350px', { boxHeight: 350 }),
+                     bust: await shoot('width:200px;height:500px', { view: 'bust' }) };
+        }""")
+        plain, tall = got["plain"], got["tall"]
+        for (x, y), (tx, ty) in zip(plain["at"], tall["at"], strict=True):
+            self.assertAlmostEqual(tx, x, delta=0.01)
+            self.assertAlmostEqual(ty, y + 40, delta=0.01)       ## The same place in the box, 40 px below the new top
+        x0, y0, x1, y1 = plain["box"]
+        self.assertTrue(0 < x0 < x1 and 0 < y0 < y1, plain["box"])
+        for a, b in zip((x0, y0 + 40, x1, y1 + 40), tall["box"], strict=True):
+            self.assertAlmostEqual(a, b, delta=1, msg=(plain["box"], tall["box"]))
+        self.assertGreater(tall["fov"], 26)
+        self.assertEqual(got["same"]["at"], plain["at"])
+        self.assertEqual([plain["fov"], got["same"]["fov"], got["bust"]["fov"]], [26, 26, 26])   ## Default: unchanged
+
+    def test_an_unchanged_size_doesnt_clear_the_canvas_again(self):
+        """ResizeObserver reports once unasked: resizing then would wipe a canvas that has just been shown."""
+        self.page.add_script_tag(content=STAGE)
+        got = self.page.evaluate("""async () => {
+            let sets = 0;
+            new MutationObserver(m => { sets += m.length; })
+                .observe(document.body, { subtree: true, attributes: true, attributeFilter: ['width'] });
+            await stage(1, { clips: [], view: 'full' }, 'width:320px;height:430px');
+            const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); };
+            await settle();
+            const started = sets;
+            document.querySelector('canvas').style.height = '400px';
+            await settle();
+            return [started, sets - started];
+        }""")
+        self.assertEqual(got, [2, 1])   ## The renderer's own first set and frame()'s; then one per real resize
+
 
 if __name__ == "__main__":
     unittest.main()

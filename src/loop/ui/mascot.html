@@ -6,8 +6,9 @@
 <link rel="stylesheet" href="fonts/fonts.css">
 <!-- The desktop mascot: a frameless, transparent, always-on-top window. Click her for the window; drag by the grip;
      the toolbar under her feet opens the window, talks now, or mutes her.
-     On Windows the window is cut to her shape (reshape() below, window.py set_shape), so nothing here may fade out
-     to transparent: no drop shadows, glows or blurred edges, which would be cut off at the edge of the shape. -->
+     On Windows the window is cut to her shape (the outline below, window.py apply_shape), so nothing here may fade out
+     to transparent: no drop shadows, glows or blurred edges, which would be cut off at the edge of the shape. Nor may
+     anything move by CSS animation: the cut only follows drawn frames and the changes the script reports. -->
 <style>
   :root {
     --bg: #2A1E17; --text: #F6EBDD; --btn-bg: #E8C9A4; --btn-text: #2A1E17; --btn-border: #5A4334;
@@ -26,11 +27,11 @@
   .speech {
     box-sizing: border-box; max-width: 236px; margin: 0 10px 6px; padding: 12px 14px;
     background: var(--bg); color: var(--text); border-radius: 18px 18px 6px 18px;
-    font-size: 13.5px; line-height: 1.45; visibility: hidden; transform: translateY(6px);
-    transition: transform .3s; pointer-events: none; z-index: 2;
+    font-size: 13.5px; line-height: 1.45; visibility: hidden; z-index: 2;
   }
-  .speech.shown { visibility: visible; transform: none; }
-  .speech.has-actions { pointer-events: auto; }
+  /* A bubble without buttons is solid on purpose, since it covers what you would be clicking on: clicks do nothing,
+     rather than reaching her canvas behind it */
+  .speech.shown { visibility: visible; }
   .speech-text {
     display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
   }
@@ -45,14 +46,27 @@
     background: transparent; color: var(--text); border: 1px solid var(--btn-border);
   }
   .speech-actions .btn.secondary:hover { background: var(--btn-border); }
-  .figure { position: relative; cursor: pointer; }
-  .avatar { width: 180px; display: block; animation: breathe 4s ease-in-out infinite; }
-  @keyframes breathe { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-3px) } }
-  .avatar3d { width: 220px; height: 350px; display: block; }
+  .figure { position: relative; flex: none; width: 320px; height: 350px; cursor: pointer; }
+  .avatar { position: absolute; left: 70px; bottom: 0; width: 180px; display: block; }
+  .load-ring {
+    position: absolute; left: 88px; bottom: 18px; width: 144px; height: 144px; border-radius: 50%;
+    box-sizing: border-box; border: 3px solid rgba(196, 154, 108, .25); border-top-color: #f2dcc2;
+    border-right-color: rgba(242, 220, 194, .6); pointer-events: none;
+    will-change: transform; animation: coco-spin 1.15s linear infinite;
+  }
+  .figure.ready .load-ring { display: none; }
+  @keyframes coco-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .load-ring { animation: none; } }
+  /* Reaches 40px past the figure above and below, for poses that do (sitting legs, stopping a walk): she's framed for
+     the figure, so her size and place don't change (avatar.js boxHeight). The bubble and toolbar stay on top.
+     Laid out from the start so it has its real size; .ready once there are pixels of her on it */
+  .avatar3d { position: absolute; left: 0; top: -40px; width: 320px; height: 430px; visibility: hidden; }
+  .figure.ready .avatar3d { visibility: visible; }
+  .figure.ready .avatar { visibility: hidden; }
   [hidden] { display: none !important; }
   /* Always shown: the window is cut to her shape, so hovering empty space around her can't reveal it */
   .toolbar {
-    display: inline-flex; align-items: center; gap: 2px; padding: 4px; margin: 4px 0 6px;
+    display: inline-flex; flex: none; align-items: center; gap: 2px; padding: 4px; margin: 4px 0 6px;
     border-radius: 999px; background: var(--bg); color: var(--text); z-index: 1;
   }
   .toolbar > * {
@@ -61,11 +75,8 @@
   }
   .toolbar button { cursor: pointer; }
   .toolbar button:hover { background: var(--btn-border); }
+  .toolbar button.active { background: var(--btn-border); color: #f3e1c9; }
   .toolbar .grip { cursor: move; }
-  @media (prefers-reduced-motion: reduce) {
-    .speech { transition: none; transform: none; }
-    .avatar { animation: none; }
-  }
 </style>
 </head>
 <body>
@@ -79,16 +90,22 @@
   </div>
   <div class="figure" id="figure" title="Click: open her window">
     <img class="avatar" id="placeholder" src="coco-placeholder.svg" alt="Coco">
-    <canvas class="avatar3d" id="avatar3d" hidden></canvas>
+    <span class="load-ring" aria-hidden="true"></span>
+    <canvas class="avatar3d" id="avatar3d"></canvas>
   </div>
   <div class="toolbar" id="toolbar">
-    <div class="grip pywebview-drag-region" id="grip" title="Drag to move her" aria-label="Drag to move her">
+    <div class="grip" id="grip" title="Drag to move her" aria-label="Drag to move her">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/>
         <circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/>
         <circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>
       </svg>
     </div>
+    <button type="button" id="modeBtn" title="Switch to sitting mode" aria-label="Switch mascot mode" aria-pressed="false">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 12v6M18 12v6M6 15h12M8 6a2 2 0 1 1 4 0v6h4a2 2 0 0 1 2 2"/>
+      </svg>
+    </button>
     <button type="button" id="open" title="Open her window" aria-label="Open her window">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="3" y="4" width="18" height="16" rx="3"/>
@@ -122,8 +139,11 @@
   const api = () => window.pywebview.api;
   const speech = document.getElementById("speech"), speechText = document.getElementById("speechText");
   const speechActions = document.getElementById("speechActions"), figure = document.getElementById("figure");
+  const canvas3d = document.getElementById("avatar3d");
   const toolbar = document.getElementById("toolbar"), talkBtn = document.getElementById("talk"), muteBtn = document.getElementById("mute");
   let text = "", hideTimer = null, avatar = null, muted = false;
+  // Calls made before the avatar loads are lost, so what lasts is kept and applied then. seat: false is standing
+  let lastState = null, seat = false, heading = null, paused = false;
   function syncTime() {
     const h = new Date().getHours();
     document.documentElement.dataset.time = (h >= 19 || h < 7) ? "night" : "day";
@@ -132,14 +152,15 @@
   setInterval(syncTime, 5 * 60 * 1000);
   function hideSpeech() {
     clearTimeout(hideTimer);
-    speech.classList.remove("shown", "has-actions");
+    speech.classList.remove("shown");
     speechActions.hidden = true;
+    boxesChanged();
   }
   function say(t, keep, ms = 9000, actions = false) {
     speechText.textContent = t;
     speechActions.hidden = !actions;
-    speech.classList.toggle("has-actions", actions && !!t);
     speech.classList.toggle("shown", !!t);
+    boxesChanged();
     clearTimeout(hideTimer);
     if (t && !keep) hideTimer = setTimeout(hideSpeech, ms);
   }
@@ -153,6 +174,12 @@
     muteBtn.setAttribute("aria-label", muteBtn.title);
     muteBtn.querySelector(".icon-unmuted").toggleAttribute("hidden", muted);
     muteBtn.querySelector(".icon-muted").toggleAttribute("hidden", !muted);
+    boxesChanged();
+  }
+  function showState(state, detail) {
+    lastState = [state, detail];
+    figure.classList.toggle("active", ["listening", "speaking", "thinking", "tool"].includes(state));
+    if (avatar) avatar.setState(state, detail);
   }
   window.coco = {
     receive(events) {
@@ -163,10 +190,9 @@
         else if (ev.type === "approval") { say("I need you to approve something. Click me.", true); }
         else if (ev.type === "notice") { say(String(ev.text || "").replace(/\*\*/g, ""), false, 20000, true); }
         else if (ev.type === "voice") { applyVoice(ev); }
-        else if (ev.type === "state") {
-          figure.classList.toggle("active", ["listening", "speaking", "thinking", "tool"].includes(ev.state));
-          if (avatar) avatar.setState(ev.state, ev.detail);
-        }
+        else if (ev.type === "state") { showState(ev.state, ev.detail); }
+        else if (ev.type === "react") { avatar?.react?.(ev.emotion); }
+        else if (ev.type === "listen") { avatar?.listen?.(); }
       }
     },
     mouth(v) { avatar?.mouth(v); },
@@ -174,74 +200,320 @@
     react(emotion) { avatar?.react?.(emotion); },
     gazeTo(gx, gy) { avatar?.gazeTo?.(gx, gy); },
     pointAt(dx, dy, dz, holdS) { return !!avatar?.pointAt?.(dx, dy, dz, holdS); },
-    sit(hint) { return !!avatar?.sit?.(hint); },
-    stand() { avatar?.stand?.(); },
-    walk(dir) { return !!avatar?.walk?.(dir); },
+    fidget(hint) { return !!avatar?.fidget?.(hint); },
+    sit(hint) { seat = hint ?? null; heading = null; return !!avatar?.sit?.(hint); },
+    stand() { seat = false; heading = null; avatar?.stand?.(); },
+    walk(dir) { heading = dir || null; if (heading) seat = false; return !!avatar?.walk?.(dir); },
     walkVec(vx, vy) { return !!avatar?.walkVec?.(vx, vy); },
-    pause(p) { avatar?.pause(p); },
+    pause(p, id) {   // id: window.py's number for this showing; its outlines carry it
+      paused = !!p; avatar?.pause(p);
+      if (paused) stale = true;
+      else shownAgain(id);
+    },
+    setMode(m) { applyMode(m); },
     frames() { return avatar ? avatar.frames : 0; },
   };
-  // Whole figure at 20 fps, drawn at 2x and scaled down; keepFrame so reshape() can read her pixels
+  // Whole figure at 30 fps; onFrame reads her outline off each drawn frame
   window.addEventListener("pywebviewready", async () => {
     let clips = [];
     try {
       const info = await api().hello();
       if (info && info.voice) applyVoice(info.voice);
       if (info && Array.isArray(info.animations)) clips = info.animations;
+      if (info && Array.isArray(info.state) && !lastState) showState(...info.state);   // An event since then is newer
     } catch (e) { console.error(e); }
     const url = await api().avatar();
     if (!url) return;
     try {
       const { startAvatar } = await import("./avatar.js");
-      avatar = await startAvatar(document.getElementById("avatar3d"), url,
-                                 { fps: 20, view: "full", keepFrame: true, pixelRatio: Math.min(3, 2 * (devicePixelRatio || 1)), clips });
-      document.getElementById("avatar3d").hidden = false;
-      document.getElementById("placeholder").hidden = true;
+      avatar = await startAvatar(canvas3d, url,
+                                 { fps: 30, view: "full", onFrame, boxHeight: figure.offsetHeight, clips,
+                                   pixelRatio: Math.min(1.5, devicePixelRatio || 1),
+                                   fidgets: false });   // Her brain decides when she fidgets (mascot_brain.py)
+      if (lastState) avatar.setState(...lastState);
+      if (seat !== false) avatar.sit(seat);   // sit and walk clear each other, so only one of these is set
+      if (heading) avatar.walk(heading);
+      if (paused) avatar.pause(true);
     } catch (e) { console.error(e); }
   });
-  // Window shape (window.py set_shape): her traced outline, the toolbar pill, and the bubble while shown.
-  // Outside it the desktop shows through and gets the clicks.
-  const CELL = 1, trace = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  let lastShape = "";
-  function outline(el, rects) {   // Rows of drawn pixels, CELL px high
-    const r = el.getBoundingClientRect(), w = Math.ceil(r.width / CELL), h = Math.ceil(r.height / CELL);
-    if (!w || !h) return;
-    trace.canvas.width = w; trace.canvas.height = h;
-    trace.drawImage(el, 0, 0, w, h);
-    let a;
-    try { a = trace.getImageData(0, 0, w, h).data; }
-    catch { return; }   // Opening via file:// taints the canvas with SVG; pywebview serves over http
+  // Window shape (window.py apply_shape): her outline off the drawn frame, the toolbar pill, and the bubble while
+  // shown, as rects on a grid of CELL px. Outside it the desktop shows through and gets the clicks. Everything here
+  // works in buffers made by layout(), so only an outline that's actually sent allocates.
+  const CELL = 2;               // CSS px per grid cell
+  const ALPHA_MIN = 64;         // More opaque than this counts as her
+  const BOX_PAD = 1;            // CSS px around the toolbar and bubble (offsetLeft is rounded)
+  const MAX_RUNS = 8;           // Per row; the last one runs to the end of the rest, so nothing is lost
+  const SAMPLE_EVERY = 10;      // Drawn frames between samples while she's still
+  const TRAVEL_PX = 2;          // Movement since the last sample that calls for a new one
+  const FAST_PX = 3, HOT_FRAMES = 6;   // Movement in one frame that triggers rapid resampling
+  const FRESH_FRAMES = 2;       // Drawn after a show before its first shape: the first is on screen by then
+  const FRESH_WAIT_MS = 500;    // No frames by then: send the outline we have
+  const CHECK_MS = 500, ACK_WAIT_MS = 1000;
+  const placeholder = document.getElementById("placeholder");
+  const loadRing = document.querySelector(".load-ring");
+  const trace = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  // Grids are one byte a cell, the window's size; raw is scratch for marks before they're padded
+  let cols = 0, rows = 0, raw, canvasCells, placeholderCells, cells, next, sent, nextLen = 0, sentLen = -1;
+  let bufW = 0, bufH = 0, bytes, pixels, colCell, rowCell;   // Readback of the drawing buffer, and its cells
+  let ready = false, canvasHeld = false, traced = false, stale = false;
+  let travel = Infinity, skipped = 0, hot = 0, fresh = 0, freshTimer = 0;
+  let showId = null, seq = 0, flying = 0, flownAt = 0;   // flying: seq of the unanswered call, 0 if none
+
+  const cellAt = (px, count) => Math.max(0, Math.min(count - 1, Math.floor(px / CELL)));
+  // raw's marks, grown by a cell all round: at least CELL px of room for her to move before the next outline lands
+  function grow(into) {
+    into.fill(0);
+    let any = false;
+    for (let y = 0, i = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++, i++) {
+        if (!raw[i]) continue;
+        any = true;
+        const a = Math.max(0, x - 1), b = Math.min(cols, x + 2);
+        for (let j = Math.max(0, y - 1); j < Math.min(rows, y + 2); j++) into.fill(1, j * cols + a, j * cols + b);
+      }
+    }
+    return any;
+  }
+  function tracePlaceholder() {
+    if (!placeholder.complete) return;
+    const w = placeholder.offsetWidth, h = placeholder.offsetHeight;
+    const left = figure.offsetLeft + placeholder.offsetLeft, top = figure.offsetTop + placeholder.offsetTop;
+    let a = null;
+    try {
+      trace.canvas.width = w; trace.canvas.height = h;
+      trace.drawImage(placeholder, 0, 0, w, h);
+      a = trace.getImageData(0, 0, w, h).data;
+    } catch { }   // Opening via file:// taints the canvas with SVG (pywebview serves over http): its box will do
+    raw.fill(0);
     for (let y = 0; y < h; y++) {
-      let x0 = -1;
-      for (let x = 0; x <= w; x++) {
-        const on = x < w && a[(y * w + x) * 4 + 3] > 96;   // Alpha cutoff: faint antialiased edges fall outside
-        if (on && x0 < 0) x0 = x;
-        else if (!on && x0 >= 0) { rects.push([r.left + x0 * CELL, r.top + y * CELL, (x - x0) * CELL, CELL]); x0 = -1; }
+      for (let x = 0; x < w; x++) {
+        if (!a || a[(y * w + x) * 4 + 3] > ALPHA_MIN) raw[cellAt(top + y, rows) * cols + cellAt(left + x, cols)] = 1;
+      }
+    }
+    grow(placeholderCells);
+    traced = true;
+  }
+  function mapBuffer(w, h) {   // Downsampled readback target: exact grid size (cols x rows, ~9x smaller than full buffer)
+    bufW = w; bufH = h;
+    bytes = new Uint8Array(cols * rows * 4); pixels = new Uint32Array(bytes.buffer);
+    colCell = new Int16Array(cols); rowCell = new Int16Array(rows);
+    for (let x = 0; x < cols; x++) colCell[x] = x;
+    for (let y = 0; y < rows; y++) rowCell[y] = rows - 1 - y;
+  }
+  const lowCanvas = document.createElement("canvas");
+  const lowCtx = lowCanvas.getContext("2d", { willReadFrequently: true });
+  let pbo = null, pboFence = null, pboW = 0, pboH = 0, pboBytes = null, pboReady = false;
+  function finishSample(any) {
+    canvasHeld = true;
+    if (any !== ready) { ready = any; figure.classList.toggle("ready", any); }   // Nothing drawn: the placeholder
+  }
+  function sample(gl) {
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    if (w !== bufW || h !== bufH) mapBuffer(w, h);
+    travel = 0; skipped = 0;
+    if (gl.isContextLost()) { raw.fill(0); finishSample(grow(canvasCells)); return; }
+    // WebGL2 async PBO readback: zero GPU pipeline stall (reads last completed frame while GPU draws the next)
+    if (gl.PIXEL_PACK_BUFFER && gl.fenceSync && gl.getBufferSubData) {
+      if (!pbo || pboW !== w || pboH !== h) {
+        if (pbo) gl.deleteBuffer(pbo);
+        if (pboFence) { gl.deleteSync(pboFence); pboFence = null; }
+        pbo = gl.createBuffer(); pboW = w; pboH = h; pboBytes = new Uint8Array(w * h * 4); pboReady = false;
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, pboBytes.byteLength, gl.STREAM_READ);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      }
+      if (pboFence) {
+        const st = gl.clientWaitSync(pboFence, 0, 0);
+        if (st === gl.ALREADY_SIGNALED || st === gl.CONDITION_SATISFIED) {
+          gl.deleteSync(pboFence); pboFence = null;
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pboBytes);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          const p32 = new Uint32Array(pboBytes.buffer);
+          const left = figure.offsetLeft + canvas3d.offsetLeft, top = figure.offsetTop + canvas3d.offsetTop;
+          const cw = canvas3d.offsetWidth / w, ch = canvas3d.offsetHeight / h;
+          raw.fill(0);
+          for (let y = 0, i = 0; y < h; y += 2) {
+            const row = cellAt(top + (h - y - 0.5) * ch, rows) * cols;
+            for (let x = 0, base = y * w; x < w; x += 2) {
+              if (p32[base + x] >>> 24 > ALPHA_MIN) raw[row + cellAt(left + (x + 0.5) * cw, cols)] = 1;
+            }
+          }
+          pboReady = true;
+          finishSample(grow(canvasCells));
+        }
+      }
+      if (!pboFence) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);   // Async DMA into PBO: returns immediately
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        pboFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+      }
+      if (pboReady) return;
+    }
+    // WebGL1 / initial frame fallback: downsampled 2D readback at grid resolution
+    if (lowCanvas.width !== cols || lowCanvas.height !== rows) {
+      lowCanvas.width = cols; lowCanvas.height = rows;
+    }
+    raw.fill(0);
+    const left = figure.offsetLeft + canvas3d.offsetLeft, top = figure.offsetTop + canvas3d.offsetTop;
+    lowCtx.clearRect(0, 0, cols, rows);
+    lowCtx.drawImage(canvas3d, left / CELL, top / CELL, canvas3d.offsetWidth / CELL, canvas3d.offsetHeight / CELL);
+    const data = lowCtx.getImageData(0, 0, cols, rows).data;
+    for (let i = 0, p = 3; i < raw.length; i++, p += 4) if (data[p] > ALPHA_MIN) raw[i] = 1;
+    finishSample(grow(canvasCells));
+  }
+  // How far a corner of radius r cuts in, d px from the top or bottom edge. Whole px: a fraction returned from here
+  // would be boxed on the heap, every frame
+  function inset(r, d) {
+    const dy = r - Math.max(0, d);
+    return dy > 0 ? (r - Math.sqrt(r * r - dy * dy)) | 0 : 0;
+  }
+  function stamp(el, tl, tr, br, bl) {   // A rounded box's cells, by its corner radii
+    const left = el.offsetLeft, top = el.offsetTop, right = left + el.offsetWidth, bottom = top + el.offsetHeight;
+    const end = Math.min(rows, Math.ceil((bottom + BOX_PAD) / CELL));
+    for (let y = Math.max(0, Math.floor((top - BOX_PAD) / CELL)); y < end; y++) {
+      const down = (y + 1) * CELL - top, up = bottom - y * CELL;   // The row's far side, where a corner cuts least
+      const x0 = left + Math.max(inset(tl, down), inset(bl, up)) - BOX_PAD;
+      const x1 = right - Math.max(inset(tr, down), inset(br, up)) + BOX_PAD;
+      const a = Math.max(0, Math.floor(x0 / CELL)), b = Math.min(cols, Math.ceil(x1 / CELL));
+      if (b > a) cells.fill(1, y * cols + a, y * cols + b);
+    }
+  }
+  function compose() {   // next: x, y, w, h in CSS px, top to bottom and left to right
+    stale = false; nextLen = 0;
+    if (!(ready ? canvasHeld : traced)) return;   // Never an outline without her in it
+    cells.set(ready ? canvasCells : placeholderCells);
+    if (!ready && loadRing && loadRing.offsetWidth) {   // Include the spinning ring so Windows doesn't cut it off
+      const r = loadRing.offsetWidth / 2;
+      const left = figure.offsetLeft + loadRing.offsetLeft, top = figure.offsetTop + loadRing.offsetTop;
+      stamp({ offsetLeft: left, offsetTop: top, offsetWidth: loadRing.offsetWidth, offsetHeight: loadRing.offsetHeight },
+            r, r, r, r);
+    }
+    const pill = toolbar.offsetHeight / 2;
+    stamp(toolbar, pill, pill, pill, pill);
+    if (speech.classList.contains("shown")) stamp(speech, 18, 18, 6, 18);
+    let above = 0, aboveRuns = 0;   // The last rects in next, which a row with the same runs makes taller
+    for (let y = 0; y < rows; y++) {
+      const row = y * cols;
+      let runs = 0;
+      for (let x = 0; x < cols; x++) {
+        if (!cells[row + x]) continue;
+        let end = x + 1;
+        if (runs === MAX_RUNS - 1) for (end = cols; !cells[row + end - 1];) end--;
+        else while (end < cols && cells[row + end]) end++;
+        const i = nextLen + runs++ * 4;
+        next[i] = x * CELL; next[i + 1] = y * CELL; next[i + 2] = (end - x) * CELL; next[i + 3] = CELL;
+        x = end;
+      }
+      let same = runs > 0 && runs === aboveRuns;
+      for (let k = 0; same && k < runs * 4; k += 4) {
+        same = next[above + k] === next[nextLen + k] && next[above + k + 2] === next[nextLen + k + 2];
+      }
+      if (same) for (let k = 3; k < runs * 4; k += 4) next[above + k] += CELL;
+      else {
+        above = nextLen; aboveRuns = runs; nextLen += runs * 4;
       }
     }
   }
-  function round(el, rects, corner) {   // A rounded box as rows: corner radius, default a circle
-    const r = el.getBoundingClientRect(), rad = Math.min(corner ?? Infinity, r.width / 2, r.height / 2);
-    for (let y = 0; y < r.height; y += CELL) {
-      const dy = Math.max(0, rad - y, y + CELL - (r.height - rad)), inset = rad - Math.sqrt(Math.max(0, rad * rad - dy * dy));
-      rects.push([r.left + inset, r.top + y, r.width - 2 * inset, CELL]);
+  // One call in flight. What's sent is remembered, and forgotten again unless Python says it's in force
+  function flush() {
+    if (paused || document.hidden || showId === null || fresh > 0 || flying || !nextLen) return;
+    if (!window.pywebview || !api().mascot_shape) return;
+    let same = nextLen === sentLen;
+    for (let i = 0; same && i < nextLen; i++) same = next[i] === sent[i];
+    if (same) return;
+    sent.set(next); sentLen = nextLen;
+    send(sent.subarray(0, sentLen).join());
+  }
+  function send(rects) {   // Its own function: the reply closure would otherwise be set up on every flush
+    const mine = ++seq;
+    const answered = ok => {
+      if (mine !== flying) return;   // Given up on, or from an earlier showing
+      flying = 0;
+      if (ok === true) flush();   // Whatever changed meanwhile
+      else sentLen = -1;   // Retried by the next frame or check, not at once: that could spin
+    };
+    flying = mine; flownAt = performance.now();
+    api().mascot_shape(showId, mine, innerWidth, innerHeight, rects).then(answered, answered);
+  }
+  function boxesChanged() {   // The bubble or toolbar: in the same task, from the cells already held
+    if (paused || document.hidden) stale = true;
+    else { compose(); flush(); }
+  }
+  function onFrame(gl, shift) {
+    if (paused || document.hidden) return;
+    travel += shift; skipped++;
+    if (shift >= FAST_PX) hot = HOT_FRAMES;
+    let due = hot > 0 || travel >= TRAVEL_PX || skipped >= SAMPLE_EVERY;
+    if (hot > 0) hot--;
+    if (fresh > 0) {
+      if (--fresh > 0) return;
+      clearTimeout(freshTimer);
+      due = true;
     }
+    if (due) sample(gl);
+    if (due || stale) compose();
+    flush();
   }
-  function reshape() {
-    if (document.hidden || !window.pywebview || !api().mascot_shape) return;
-    const rects = [], canvas = document.getElementById("avatar3d");
-    outline(canvas.hidden ? document.getElementById("placeholder") : canvas, rects);
-    round(toolbar, rects);
-    if (speech.classList.contains("shown")) round(speech, rects, 18);
-    const d = devicePixelRatio || 1;   // CSS px -> physical px, which the Win32 region uses
-    const px = rects.map(([x, y, w, h]) => [Math.floor(x * d), Math.floor(y * d), Math.ceil(w * d), Math.ceil(h * d)]);
-    const key = JSON.stringify(px);
-    if (px.length && key !== lastShape) { lastShape = key; api().mascot_shape(px); }   // Only when it changed
+  function stopWaiting() { fresh = 0; boxesChanged(); }
+  function shownAgain(id) {   // Python cut the window to nothing: she appears with the first outline of this showing
+    showId = id ?? showId; sentLen = -1; flying = 0;
+    clearTimeout(freshTimer);
+    fresh = avatar ? FRESH_FRAMES : 0;   // Frames from before the pause are stale; the placeholder isn't
+    if (fresh) freshTimer = setTimeout(stopWaiting, FRESH_WAIT_MS);
+    else boxesChanged();
   }
-  setInterval(reshape, 250);
+  function layout() {
+    cols = Math.ceil(innerWidth / CELL); rows = Math.ceil(innerHeight / CELL);
+    raw = new Uint8Array(cols * rows); cells = new Uint8Array(cols * rows);
+    canvasCells = new Uint8Array(cols * rows); placeholderCells = new Uint8Array(cols * rows);
+    next = new Int16Array(rows * MAX_RUNS * 4); sent = new Int16Array(next.length);
+    nextLen = 0; sentLen = -1; bufW = bufH = 0;
+    canvasHeld = traced = false; travel = Infinity;   // Her cells are gone until the next frame is sampled
+    tracePlaceholder();
+    boxesChanged();
+  }
+  function placeholderSettled() { tracePlaceholder(); boxesChanged(); }
+  placeholder.addEventListener("load", placeholderSettled);
+  placeholder.addEventListener("error", placeholderSettled);
+  addEventListener("resize", layout);
+  document.fonts.ready.then(boxesChanged);
+  layout();
+  setInterval(() => {   // What no frame or event covers: lost replies, failed calls, and life without an avatar
+    if (paused || document.hidden) return;
+    if (flying && performance.now() - flownAt >= ACK_WAIT_MS) { flying = 0; sentLen = -1; }
+    if (stale) compose();
+    flush();
+  }, CHECK_MS);
+  // Python follows the cursor until the button is up (window.py drag_mascot)
+  document.getElementById("grip").onmousedown = e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    api().mascot_drag();
+  };
   figure.onclick = () => api().to_window();
   toolbar.onclick = e => e.stopPropagation();
   speech.onclick = e => e.stopPropagation();
+  let mascotMode = "idle";
+  const modeBtn = document.getElementById("modeBtn");
+  function applyMode(m) {
+    mascotMode = m === "sitting" ? "sitting" : "idle";
+    if (!modeBtn) return;
+    const isSit = mascotMode === "sitting";
+    modeBtn.classList.toggle("active", isSit);
+    modeBtn.setAttribute("aria-pressed", String(isSit));
+    modeBtn.title = isSit ? "Sitting mode (click for idle)" : "Idle mode (click for sitting)";
+  }
+  if (modeBtn) modeBtn.onclick = async () => {
+    const next = mascotMode === "sitting" ? "idle" : "sitting";
+    applyMode(next);
+    try {
+      const got = await api().set_mascot_mode?.(next);
+      if (got) applyMode(got);
+    } catch {}
+  };
   document.getElementById("open").onclick = () => api().to_window();
   talkBtn.onclick = () => api().talk_now();
   muteBtn.onclick = async () => {

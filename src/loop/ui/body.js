@@ -33,7 +33,7 @@ const DEFAULT_SUBSTEP = 1 / 120;      // Exactly 2 substeps per 60 fps frame, so
 const DEFAULT_MAX_DT = 0.1;
 const DEFAULT_MAX_SUBSTEPS = 8;
 const DEFAULT_MAX_STEP = 0.012; // Max tail travel per substep (m)
-const PBD_ITERATIONS = 4;
+const PBD_ITERATIONS = 2;
 const PBD_RELAX = 0.5;
 const PBD_MAX_PUSH = 0.01;     // Max push per PBD iteration (m)
 const PBD_FRICTION = 0.08;     // Low, so hair glides over wool and skin instead of sticking
@@ -56,6 +56,7 @@ const STRAND_BUST = new WeakSet();
 const STRAND_LOCKS = new WeakSet();
 const BODY_COLLIDERS = new WeakSet();
 const FRONT_STRANDS = new WeakSet();
+const COAT_CHAINS = new WeakSet();
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, k) => a + (b - a) * k;
@@ -245,7 +246,7 @@ export function addSkirtColliders(T, vrm) {
   const skirtCols = [...sb.colliders].filter(c => {
     const o = owner(c.parent) || "";
     if (!STRAND_ARMS.has(c) && /LowerArm|Hand$/.test(o)) return true;
-    return BODY_COLLIDERS.has(c) && /UpperLeg$/.test(o);
+    return BODY_COLLIDERS.has(c) && /(Hips|UpperLeg)$/.test(o);
   });
   const hands = { colliders: skirtCols };
   if (!hands.colliders.length) return 0;
@@ -254,12 +255,25 @@ export function addSkirtColliders(T, vrm) {
     if (!SKIRTED.has(owner(j.bone.parent))) continue;
     if (!j.colliderGroups.includes(hands)) j.colliderGroups.push(hands);
     if (/CoatSkirt/.test(j.bone.name)) {
-      Object.assign(j.settings, { stiffness: 0.35, dragForce: 0.55, gravityPower: 0.18 });
+      // Soft wool drape: low stiffness and strong gravity so the coat hangs down naturally while sitting or turning
+      Object.assign(j.settings, { stiffness: 0.08, dragForce: 0.35, gravityPower: 0.65 });
     }
     n++;
   }
   resort(sb);
   return n;
+}
+
+// Removes redundant CoatSkirt spring-bone joints when XPBD coat_cloth.js owns the lower coat (idempotent).
+export function disableCoatSkirtJoints(vrm) {
+  const sb = vrm && vrm.springBoneManager;
+  if (!sb || !sb.joints) return 0;
+  const targets = [];
+  for (const j of sb.joints) {
+    if (j && j.bone && /CoatSkirt/.test(j.bone.name)) targets.push(j);
+  }
+  for (const j of targets) sb.deleteJoint(j);
+  return targets.length;
 }
 
 // Heavier drag and real gravity for all hair: VRoid exports her back hair with gravityPower 0, so it floated out
@@ -815,6 +829,212 @@ export function springFrontStrands(T, vrm) {
   return added;
 }
 
+// Re-rigs the lower coat (material matching Tops|Coat) onto an 8-panel, 3-segment radial spring ring parented to hips.
+// VRoid exports Coco's coat skirt 99.9% hard-skinned to UpperLeg/Hips/LowerLeg (only 0.12% on CoatSkirt bones), so
+// sitting lifts the hem straight up with her thighs. Call after addBodyColliders so the ring reuses the leg capsules.
+export function springCoatSkirt(T, vrm) {
+  const sb = vrm.springBoneManager, H = vrm.humanoid;
+  const first = sb && sb.joints.values().next().value;
+  if (!first || !H || !H.getRawBoneNode || !T.VRMSpringBoneCollider) return 0;
+  const hips = H.getRawBoneNode("hips");
+  const lLeg = H.getRawBoneNode("leftUpperLeg"), rLeg = H.getRawBoneNode("rightUpperLeg");
+  if (!hips || !lLeg || !rLeg) return 0;
+  if (hips.children.some(c => /^CoatRig_/.test(c.name))) return 0;   // Idempotent
+
+  const Joint = first.constructor, Bone = hips.constructor;
+  const owner = ownerOf(T, vrm);
+  vrm.scene.updateMatrixWorld(true);
+  const at = o => o.getWorldPosition(new T.Vector3());
+  const hipsP = at(hips);
+
+  // Body frame (left x up = forward) so it works with or without rotateVRM0
+  const up = new T.Vector3(0, 1, 0);
+  const left = at(lLeg).sub(at(rLeg));
+  left.addScaledVector(up, -left.dot(up));
+  if (left.lengthSq() < 1e-6) left.set(1, 0, 0);
+  left.normalize();
+  const fwd = new T.Vector3().crossVectors(left, up).normalize();
+
+  // Collide softly against her hips, thighs, and shins (plus any non-strand forearm/hand capsules)
+  const colList = [...sb.colliders].filter(c => {
+    const o = owner(c.parent) || "";
+    if (!STRAND_ARMS.has(c) && /LowerArm|Hand$/.test(o)) return true;
+    return BODY_COLLIDERS.has(c) && /^(hips|leftUpperLeg|rightUpperLeg|leftLowerLeg|rightLowerLeg)$/.test(o);
+  });
+  if (!colList.length) return 0;
+  const colGroup = { colliders: colList };
+  const groups = [colGroup];
+
+  const PANELS = 8, SEGS = 4;
+  const BLEND_BAND = 0.04;   // Tight waist blend above the hip joint so raised thighs never slice the hips-locked band
+  const COAT_DRAG = 0.42;
+  const COAT_RADIUS = 0.036;   // Wool thickness + clearance so thighs/garter never poke through
+  const LEG_SET = new Set(["hips", "leftUpperLeg", "rightUpperLeg", "leftLowerLeg", "rightLowerLeg"]);
+
+  const skinned = [];
+  vrm.scene.traverse(m => { if (m.isSkinnedMesh) skinned.push(m); });
+  const isCoatMesh = m => {
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    return mats.some(x => x && /(Tops|Coat)/i.test(x.name || ""));
+  };
+  const coatMeshes = skinned.filter(isCoatMesh);
+  if (!coatMeshes.length) return 0;
+
+  let added = 0;
+  const v = new T.Vector3(), rel = new T.Vector3();
+  for (const mesh of coatMeshes) {
+    const g = mesh.geometry, pos = g.attributes.position;
+    let si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+    if (!si || !sw) continue;
+    const ownerAt = mesh.skeleton.bones.map(owner);
+    const hipIdx = mesh.skeleton.bones.indexOf(hips);
+    if (hipIdx < 0) continue;
+
+    // Collect skirt vertices below hips with no arm/hand weight
+    const skirtVerts = [];
+    let minY = Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      let legW = 0, armW = 0;
+      for (let k = 0; k < 4; k++) {
+        const o = ownerAt[si.getComponent(i, k)], w = sw.getComponent(i, k);
+        if (!o || !w) continue;
+        if (LEG_SET.has(o)) legW += w;
+        if (ANY_ARM_RE.test(o)) armW += w;
+      }
+      if (legW < 0.5 || armW > 0.05) continue;
+      mesh.getVertexPosition(i, v);
+      mesh.localToWorld(v);
+      if (v.y > hipsP.y + 0.03) continue;
+      minY = Math.min(minY, v.y);
+      rel.subVectors(v, hipsP);
+      let ang = Math.atan2(rel.dot(left), rel.dot(fwd));
+      if (ang < 0) ang += Math.PI * 2;
+      const rho = Math.hypot(rel.dot(left), rel.dot(fwd));
+      skirtVerts.push({ i, y: v.y, ang, rho });
+    }
+    const anchorY = hipsP.y + 0.02;   // Anchor at the waist above the thigh socket
+    const skirtLen = anchorY - minY;
+    if (skirtVerts.length < 50 || skirtLen < 0.18) continue;
+
+    if (si.array instanceof Uint8Array && mesh.skeleton.bones.length + PANELS * SEGS > 255) continue;
+    if (skinned.some(o => o !== mesh && (o.geometry.attributes.skinIndex === si || o.geometry.attributes.skinWeight === sw))) {
+      g.setAttribute("skinIndex", si = si.clone());
+      g.setAttribute("skinWeight", sw = sw.clone());
+    }
+
+    // Build radial panel knot radii from actual coat vertices (smooth fallback to panel mean)
+    const knotY = Array.from({ length: SEGS + 1 }, (_, k) => lerp(anchorY, minY, k / SEGS));
+    const sector = (Math.PI * 2) / PANELS;
+    const globalR = new Array(SEGS + 1).fill(0);
+    for (let k = 0; k <= SEGS; k++) {
+      const band = skirtVerts.filter(s => Math.abs(s.y - knotY[k]) < skirtLen / SEGS * 0.6);
+      globalR[k] = band.length ? band.reduce((a, b) => a + b.rho, 0) / band.length : 0.16;
+    }
+
+    const made = [];
+    const panelBases = [];
+    for (let p = 0; p < PANELS; p++) {
+      const theta = p * sector;
+      const dir = new T.Vector3()
+        .addScaledVector(fwd, Math.cos(theta))
+        .addScaledVector(left, Math.sin(theta));
+      const pts = knotY.map((ky, k) => {
+        const band = skirtVerts.filter(s => {
+          const da = Math.abs(Math.atan2(Math.sin(s.ang - theta), Math.cos(s.ang - theta)));
+          return da <= sector * 0.7 && Math.abs(s.y - ky) < skirtLen / SEGS * 0.7;
+        });
+        const r = band.length >= 3 ? band.reduce((a, b) => a + b.rho, 0) / band.length : globalR[k];
+        return new T.Vector3(hipsP.x, ky, hipsP.z).addScaledVector(dir, r);
+      });
+
+      const bonesP = [];
+      let parent = hips;
+      for (let k = 0; k < SEGS; k++) {
+        const b = new Bone();
+        b.name = `CoatRig_p${p}_s${k + 1}`;
+        parent.add(b);
+        b.position.copy(parent.worldToLocal(pts[k].clone()));
+        b.updateMatrixWorld(true);
+        made.push(b);
+        bonesP.push(b);
+        parent = b;
+      }
+      const tip = new T.Object3D();
+      tip.name = `CoatRig_p${p}_tip`;
+      parent.add(tip);
+      tip.position.copy(parent.worldToLocal(pts[SEGS].clone()));
+      tip.updateMatrixWorld(true);
+      vrm.scene.updateMatrixWorld(true);
+
+      const baseIdx = mesh.skeleton.bones.length + made.length - SEGS;
+      panelBases.push(baseIdx);
+
+      for (let k = 0; k < SEGS; k++) {
+        const u = k / Math.max(1, SEGS - 1);
+        const joint = new Joint(bonesP[k], k < SEGS - 1 ? bonesP[k + 1] : tip, {
+          hitRadius: COAT_RADIUS,
+          stiffness: lerp(0.16, 0.05, u),
+          gravityPower: lerp(0.42, 0.65, u),
+          gravityDir: new T.Vector3(0, -1, 0),
+          dragForce: COAT_DRAG,
+        }, groups);
+        joint.center = null;
+        // Metadata for realistic over-thigh drape: front/side panels ride OVER raised thighs when sitting
+        joint.bone.userData.coatCos = Math.cos(theta);   // +1 front, -1 back
+        joint.bone.userData.coatSin = Math.sin(theta);   // +1 left, -1 right
+        joint.bone.userData.coatSeg = k;
+        COAT_CHAINS.add(joint);
+        sb.addJoint(joint);
+        added++;
+      }
+    }
+
+    // Transfer skirt vertex weights smoothly from UpperLeg/LowerLeg/Hips onto the 2 nearest panels & segments
+    for (const s of skirtVerts) {
+      const i = s.i;
+      const tBlend = clamp((anchorY - s.y) / BLEND_BAND, 0, 1);
+      const springShare = tBlend * tBlend * (3 - 2 * tBlend);   // smoothstep
+      const hipShare = 1 - springShare;
+
+      const pf = s.ang / sector;
+      const p0 = Math.floor(pf) % PANELS;
+      const p1 = (p0 + 1) % PANELS;
+      const pt = pf - Math.floor(pf);
+
+      const sf = clamp((anchorY - s.y) / skirtLen, 0, 1) * (SEGS - 1);
+      const s0 = Math.min(SEGS - 1, Math.floor(sf));
+      const s1 = Math.min(SEGS - 1, s0 + 1);
+      const st = sf - s0;
+
+      const w = new Map();
+      if (hipShare > 1e-4) w.set(hipIdx, hipShare);
+      const addW = (bi, val) => { if (val > 1e-4) w.set(bi, (w.get(bi) || 0) + val); };
+      addW(panelBases[p0] + s0, springShare * (1 - pt) * (1 - st));
+      addW(panelBases[p0] + s1, springShare * (1 - pt) * st);
+      addW(panelBases[p1] + s0, springShare * pt * (1 - st));
+      addW(panelBases[p1] + s1, springShare * pt * st);
+
+      const top = [...w.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const sum = top.reduce((a, e) => a + e[1], 0);
+      if (sum <= 0) continue;
+      for (let k = 0; k < 4; k++) {
+        si.setComponent(i, k, top[k] ? top[k][0] : 0);
+        sw.setComponent(i, k, top[k] ? top[k][1] / sum : 0);
+      }
+    }
+    si.needsUpdate = sw.needsUpdate = true;
+
+    const old = mesh.skeleton;
+    const bones = [...old.bones, ...made];
+    const inv = bones.map((b, k) => k < old.bones.length
+      ? old.boneInverses[k]
+      : b.matrixWorld.clone().invert().multiply(hips.matrixWorld).multiply(old.boneInverses[hipIdx]));
+    mesh.bind(new old.constructor(bones, inv), mesh.bindMatrix);
+  }
+  if (added) { sb.setInitState(); resort(sb); }
+  return added;
+}
+
 // Signed distance from p to collider c (negative = penetrating), outward unit normal in outN. NaN-safe.
 function colliderSignedDist(c, p, hitRadius, outN, tmpA, tmpB, tmpAB, tmpDiff) {
   const m = c.colliderMatrix;
@@ -890,14 +1110,14 @@ export function createSpringStepper(vrm, {
   armMargin = 0,
 } = {}) {
   const sb = vrm && vrm.springBoneManager;
-  if (!sb) return { step: () => 0, settle: () => 0, reset: () => {} };
+  if (!sb) return { step: () => 0, settle: () => 0, reset: () => {}, runSubstep: () => {}, hasNaN: () => false };
   const dragScale = substep / refDt;
   const convertDrag = d => 1 - Math.pow(1 - clamp(d, 0, 1), dragScale);
   const frictionKeep = Math.pow(1 - clamp(pbdFriction, 0, 1), dragScale);
 
   // Math constructors borrowed from a joint, so T isn't needed
   const sample = sb.joints.values().next().value;
-  if (!sample) return { step: () => 0, settle: () => 0, reset: () => {} };
+  if (!sample) return { step: () => 0, settle: () => 0, reset: () => {}, runSubstep: () => {}, hasNaN: () => false };
   const V3 = sample._currentTail.constructor;
   const M4 = sample._initialLocalMatrix.constructor;
   const Q4 = sample.bone.quaternion.constructor;
@@ -917,6 +1137,7 @@ export function createSpringStepper(vrm, {
   const sums = [new Float64Array(4), new Float64Array(4)];
   const hardNormals = vecs([], MAX_CONTACT_NORMALS);
   const movedBones = new Set();
+  const frontBuf = [], savedDragBuf = [], savedColBuf = [];
 
   let acc = 0;
 
@@ -926,6 +1147,9 @@ export function createSpringStepper(vrm, {
     if (BODY_COLLIDERS.has(c)) return bodyMargin;
     return 0;
   }
+  const COAT_MARGIN = 0.038;   // Counteracts LEG_FIT shrink (0.92) + cloth thickness so thighs/garter stay cleanly inside
+  const HAIR_SKIRT_MARGIN = 0.028;   // Keeps long hair outside the flared coat skirt on hips/legs (chest untouched)
+  const coatSideTmp = new V3();
 
   function toWorld(j, v) {
     if (j.center) v.applyMatrix4(j.center.matrixWorld);
@@ -946,7 +1170,7 @@ export function createSpringStepper(vrm, {
     }
   }
   function isFrontStrand(j) {
-    return FRONT_STRANDS.has(j) || STRAND_ROOTS.test(j.bone.name) || (softHair && /Hair/.test(j.bone.name));
+    return FRONT_STRANDS.has(j) || STRAND_ROOTS.test(j.bone.name) || COAT_CHAINS.has(j) || (softHair && /Hair/.test(j.bone.name));
   }
   // three-vrm makes a new sorted list whenever joints change; derived data is cached per list
   let sortedFor = null, springBones = null, soft = null;   // soft[i]: joint i gets the soft pass
@@ -1057,7 +1281,8 @@ export function createSpringStepper(vrm, {
     // Tails partly follow their non-spring anchor (head/neck), once per frame
     if (firstInFrame) applyAnchorDamping(joints, 1, 1);
 
-    const front = [], savedDrag = [], savedCol = [];
+    frontBuf.length = 0; savedDragBuf.length = 0; savedColBuf.length = 0;
+    const front = frontBuf, savedDrag = savedDragBuf, savedCol = savedColBuf;
     vecs(prevWorld, joints.length);
     for (let i = 0; i < joints.length; i++) {
       const j = joints[i];
@@ -1083,7 +1308,7 @@ export function createSpringStepper(vrm, {
       const cosLim = Math.cos(maxBendAngle);
       for (let i = 0; i < joints.length; i++) {
         const j = joints[i];
-        if (!soft[i]) continue;
+        if (!soft[i] || COAT_CHAINS.has(j)) continue;   // Coat panels bend freely over her thighs while sitting
         const L = j._worldSpaceBoneLength;
         if (L <= 1e-6) continue;
         j.bone.matrixWorld.multiplyMatrices(j._parentMatrixWorld, j.bone.matrix);
@@ -1140,7 +1365,7 @@ export function createSpringStepper(vrm, {
             if (own && !own.has(j)) continue;
             const sh = c.shape;
             if (sh.type === "plane" || sh.inside) { list.push(c); continue; }
-            const reach = (sh.radius || 0) + j.settings.hitRadius + marginOf(c) + j._worldSpaceBoneLength + BROAD_SLACK;
+            const reach = (sh.radius || 0) + j.settings.hitRadius + marginOf(c) + (BODY_COLLIDERS.has(c) && /(Hips|UpperLeg|LowerLeg)/i.test((c.parent && c.parent.name) || "") ? HAIR_SKIRT_MARGIN : 0) + j._worldSpaceBoneLength + BROAD_SLACK;
             if (withinReach(tmpRoot, boundOf(c), reach)) list.push(c);
           }
         }
@@ -1175,14 +1400,35 @@ export function createSpringStepper(vrm, {
           for (let k = 0; k < cols.length; k++) {
             const c = cols[k];
             const guard = !!(c.userData && c.userData.strandJoints);
-            const effR = j.settings.hitRadius + marginOf(c);
+            const isCoat = COAT_CHAINS.has(j);
+            const onSkirtBone = BODY_COLLIDERS.has(c) && /(Hips|UpperLeg|LowerLeg)/i.test((c.parent && c.parent.name) || "");
+            const extra = onSkirtBone ? (isCoat ? COAT_MARGIN : HAIR_SKIRT_MARGIN) : 0;
+            const effR = j.settings.hitRadius + marginOf(c) + extra;
             let sd = colliderSignedDist(c, tmpCur, effR, tmpN, tmpA, tmpB, tmpAB, tmpDiff);
-            if (sd < 0) add(guard, -sd, -sd);
+            if (sd < 0) {
+              if (isCoat && j.bone.userData.coatCos > -0.25 && BODY_COLLIDERS.has(c)) {
+                // Realistic sitting lap drape: front/side coat panels ride OVER and OUTSIDE raised thighs
+                if (tmpN.y < 0.25) tmpN.y = 0.25;
+                const sx = j.bone.userData.coatSin;
+                if (Math.abs(sx) > 0.15) {
+                  coatSideTmp.set(sx > 0 ? 1 : -1, 0, 0);
+                  tmpN.addScaledVector(coatSideTmp, 0.90);
+                }
+                const nl = tmpN.length();
+                if (nl > 1e-6) tmpN.multiplyScalar(1 / nl);
+              }
+              add(guard, -sd, -sd);
+            }
             // Midpoint too, so thin segments can't slice across a capsule between their ends
             if (pbdMidpointWeight > 0) {
               tmpMid.addVectors(tmpRoot, tmpCur).multiplyScalar(0.5);
               sd = colliderSignedDist(c, tmpMid, effR, tmpN, tmpA, tmpB, tmpAB, tmpDiff);
               if (sd < 0) {
+                if (isCoat && j.bone.userData.coatCos > -0.1 && BODY_COLLIDERS.has(c)) {
+                  if (tmpN.y < 0.35) tmpN.y = 0.35;
+                  const nl = tmpN.length();
+                  if (nl > 1e-6) tmpN.multiplyScalar(1 / nl);
+                }
                 // Root already inside: push only what the midpoint can relieve, or it levers the strand straight out
                 const sdRoot = colliderSignedDist(c, tmpRoot, effR, tmpN2, tmpA, tmpB, tmpAB, tmpDiff);
                 const relief = sdRoot < 0 ? -sd - 0.5 * (-sdRoot) : -sd;
@@ -1281,7 +1527,21 @@ export function createSpringStepper(vrm, {
     for (const c of sb.colliders) c.updateWorldMatrix(false, false);
   }
 
+  function hasNaN() {
+    for (const j of sb.joints) {
+      const q = j.bone.quaternion, c = j._currentTail, p = j._prevTail;
+      if (!Number.isFinite(q.x) || !Number.isFinite(q.y) || !Number.isFinite(q.z) || !Number.isFinite(q.w)
+          || !Number.isFinite(c.x) || !Number.isFinite(c.y) || !Number.isFinite(c.z)
+          || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   return {
+    runSubstep,
+    hasNaN,
     step(dt) {
       const d = clamp(Number(dt) || 0, 0, maxDt);
       if (d <= 0) return 0;

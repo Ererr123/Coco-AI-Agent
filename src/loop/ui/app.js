@@ -67,7 +67,7 @@ const STATUS = {
   listening: d => [d === "wake" ? 'Listening for "hey Coco"' : "Listening", "listening"],
   thinking: () => ["Thinking", "busy"],
   tool: () => ["Working", "busy"],
-  speaking: () => ["Talking", "busy"],
+  speaking: d => [d === "text" ? "Writing" : "Talking", "busy"],   // text: a reply with no voice
   waiting: () => ["Needs you", "busy"],
 };
 let flash = null;   // A voice message shown for a moment in place of the status
@@ -97,7 +97,7 @@ async function showAvatar(url) {
   if (!url) return;
   try {
     const { startAvatar } = await import("./avatar.js");
-    avatar = await startAvatar($("avatar3d"), url, { fps: 60, view: "bust", clips: clipUrls });
+    avatar = await startAvatar($("avatar3d"), url, { fps: 30, view: "bust", clips: clipUrls });
     avatar.setState(...lastState);
     $("avatar3d").hidden = false;
     $("placeholder").hidden = true;
@@ -382,6 +382,8 @@ window.coco = {
 function handle(ev) {
   switch (ev.type) {
     case "state": setState(ev.state, ev.detail); break;
+    case "react": avatar?.react?.(ev.emotion); break;
+    case "listen": avatar?.listen?.(); break;
     case "user": addYou(ev.text); break;
     case "reply_start": startReply(); break;
     case "text":

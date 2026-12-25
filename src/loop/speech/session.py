@@ -44,7 +44,7 @@ def listen_switch(text: str) -> bool | None:
 
 class VoiceSession:
     keyboard = True                 ## Defaults here too, for sessions built without __init__ (tests)
-    on_status = on_heard = None
+    on_status = on_heard = on_awake = None
 
     def __init__(self, listen: bool, tts: str | None = None, mic: str | None = None,
                  speaker: str | None = None, agent_name: str = "Coco", keyboard: bool = True):
@@ -63,6 +63,7 @@ class VoiceSession:
         ## The window shows these instead of printing them (None: print, as in the console)
         self.on_status = None   ## (text) a line about listening, the mic, ...
         self.on_heard = None    ## (text) what she heard you say
+        self.on_awake = None    ## () you called her: wake word or talk-now
         self.mic = self.listener = None
         self.mic_problem = None
         self.quiet_from = 0.0      ## When the mic may be listened to again after she talked
@@ -187,6 +188,8 @@ class VoiceSession:
             self._status("listening: just talk now, no \"hey Coco\" needed. \"Coco, don't listen\" stops it")
         else:
             self._status("listening...")
+        if self.on_awake:
+            self.on_awake()
 
     def _switch(self, on: bool) -> None:
         """Listening on or off, from the spotted phrase, a transcript or a typed line."""
