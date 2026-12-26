@@ -1906,5 +1906,50 @@ for scale in (1.0, 1.25):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class JobsServerLifecycleTest(unittest.TestCase):
+    def make_app(self):
+        from types import SimpleNamespace
+        return window.App(SimpleNamespace(speak=False, voice=False, tts=None, mic=None, speaker=None))
+
+    def test_jobs_server_initialized_to_none_and_quit_is_safe_early(self):
+        app = self.make_app()
+        self.assertIsNone(app._jobs_server)
+        app.quit()
+        app.quit()   ## Idempotent
+
+    def test_quit_shuts_down_and_closes_jobs_server_even_on_errors(self):
+        app = self.make_app()
+        server = mock.Mock()
+        server.shutdown.side_effect = RuntimeError("boom")
+        app._jobs_server = server
+        with self.assertLogs("coco.jobs", level="ERROR") as logs:
+            app.quit()
+        server.shutdown.assert_called_once()
+        server.server_close.assert_called_once()
+        self.assertIsNone(app._jobs_server)
+        self.assertTrue(any("Failed to shut down job_apply_server" in m for m in logs.output))
+        ## Second quit() doesn't call shutdown again
+        app.quit()
+        server.shutdown.assert_called_once()
+
+    def test_run_logs_jobs_server_startup_failure(self):
+        import types
+        class DummyEvent:
+            def __iadd__(self, fn):
+                return self
+        app = self.make_app()
+        fake_webview = mock.Mock()
+        fake_win = mock.Mock()
+        fake_win.events = types.SimpleNamespace(minimized=DummyEvent(), shown=DummyEvent(), closed=DummyEvent())
+        fake_webview.create_window.return_value = fake_win
+        fake_jobs = types.SimpleNamespace(serve_in_background=mock.Mock(side_effect=OSError("port busy")))
+        with mock.patch.dict(sys.modules, {"webview": fake_webview, "job_apply_server": fake_jobs}), \
+             mock.patch.object(window.threading, "Thread", return_value=mock.Mock()), \
+             self.assertLogs("coco.jobs", level="ERROR") as logs:
+            app.run()
+        self.assertIsNone(app._jobs_server)
+        self.assertTrue(any("Failed to start job_apply_server" in m for m in logs.output))
+
+
 if __name__ == "__main__":
     unittest.main()

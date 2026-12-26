@@ -7,10 +7,12 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 LOOP = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(LOOP), str(LOOP / "evals")]  ## evals/ for voice.py
 import agent  # noqa: E402
+agent._late_tools = False  ## Don't depend on the chat template of whatever server is running
 
 
 class AsksToRemember(unittest.TestCase):
@@ -1017,3 +1019,62 @@ class RegressionFixes(unittest.TestCase):
             self.assertIn("Remembered", memory_store.remember(p, "User likes green tea"))
             self.assertEqual(memory_store.remember(p, "User likes green tea"), "Already remembered.")
             self.assertIn("Remembered", memory_store.remember(p, "Likes tea"))
+
+
+class ClaimBlockedPreservesContent(unittest.TestCase):
+    """AC-1.1–1.5: ungrounded retries exhausted preserves non-empty reply with correction note."""
+    def _run_ungrounded(self, reply_text, user_text, host):
+        saved = (agent.host, agent.call_model, agent.server_model)
+        try:
+            agent.host, agent.server_model = host, lambda: "fake"
+            replies = [
+                agent.ModelReply(content=None, tool_calls=[{"id": "c1", "name": "list_notes", "arguments": "{}"}]),
+                agent.ModelReply(content=reply_text, tool_calls=[]),
+                agent.ModelReply(content=reply_text, tool_calls=[]),
+                agent.ModelReply(content=reply_text, tool_calls=[]),
+            ]
+            agent.call_model = lambda messages, tools, on_text=None, tool_choice="auto": replies.pop(0)
+            history = [{"role": "system", "content": "sys"}]
+            with mock.patch.object(agent, "file_change_wanted", return_value=True):
+                out = agent.run_agent_traced(user_text, history)
+            return out, history
+        finally:
+            agent.host, agent.call_model, agent.server_model = saved
+
+    def test_write_nonempty_preserved_with_note_and_empty_falls_back(self):
+        rec, _ = self._run_ungrounded("Butter's on the list now. Also, don't forget salt.", "add butter", FakeHost())
+        self.assertTrue(rec["output"].startswith("Butter's on the list now. Also, don't forget salt."))
+        self.assertIn("(Note: I didn't actually change the file.)", rec["output"])
+        self.assertTrue(rec.get("claim_blocked"))
+
+        with mock.patch.object(agent, "ungrounded_change", return_value="write"):
+            rec_empty, _ = self._run_ungrounded("   ", "add butter", FakeHost())
+        self.assertEqual(rec_empty["output"], "I didn't manage to change the file. Tell me which one and I'll try again.")
+        self.assertTrue(rec_empty.get("claim_blocked"))
+
+    def test_read_nonempty_preserved_with_note_and_empty_falls_back(self):
+        rec, _ = self._run_ungrounded("Eggs are already on your list.", "what's on my list?", FakeHost())
+        self.assertTrue(rec["output"].startswith("Eggs are already on your list."))
+        self.assertIn("(Note: I haven't actually read the file.)", rec["output"])
+        self.assertTrue(rec.get("claim_blocked"))
+
+        with mock.patch.object(agent, "ungrounded_change", return_value="read"):
+            rec_empty, _ = self._run_ungrounded("", "what's on my list?", FakeHost())
+        self.assertEqual(rec_empty["output"], "I couldn't read the file, so I can't tell you what's in it. Which one is it?")
+        self.assertTrue(rec_empty.get("claim_blocked"))
+
+    def test_wrong_nonempty_preserved_with_note_and_empty_falls_back(self):
+        class ReadHost(FakeHost):
+            def call(self, name, args):
+                from mcp_host import CallResult
+                self.calls.append((name, args))
+                return CallResult("eggs, oat milk", True, "notes", True)
+
+        with mock.patch.object(agent, "ungrounded_change", return_value="wrong"):
+            rec, _ = self._run_ungrounded("Butter is already on the list.", "is butter on it?", ReadHost())
+            rec_empty, _ = self._run_ungrounded("", "is butter on it?", ReadHost())
+        self.assertTrue(rec["output"].startswith("Butter is already on the list."))
+        self.assertIn("(Note: that didn't match what's actually in the file.)", rec["output"])
+        self.assertTrue(rec.get("claim_blocked"))
+        self.assertEqual(rec_empty["output"], "I got that wrong. Ask me again and I'll go through the file properly.")
+        self.assertTrue(rec_empty.get("claim_blocked"))

@@ -236,6 +236,64 @@ Still slow to *finish*: **GitHub (33 s).** Its tools load mid-conversation, and 
 bench) can only be avoided by loading them up front, which hurt tool choice. With the line above, her
 response still starts at once.
 
+## Round 3 (2026-12-18): the minute-long waits on Qwen4
+
+Her logs (Dec 16–17) showed writing at a steady 13–17 t/s and short replies starting in under a second. The
+long waits were all re-reads at ~110 t/s:
+
+| Wait | Cause |
+|---|---|
+| 178 s | Idle 49 min: the server slept (`--sleep-idle-seconds 1800`) and forgot the 14k-token chat |
+| 100–110 s | A tool group (jobs, coding, GitHub) loaded mid-chat: the tool list sits at the very top of Qwen4's template, above her instructions, so the whole chat was read again |
+| ~80 s | Web pages: up to 8,000 characters (~2k tokens) each, several per research turn |
+
+What changed:
+1. **Late tools** (`chat_templates/qwen4-coco.jinja`, `agent.with_tool_notices`). The server runs Qwen4's own
+   template with one change: given `header_tools`, it lists only those at the top. A loaded group's tools are
+   still sent with every call (the server needs them to read her calls), but she sees them as a system
+   message where the group loaded, in the same format. Everything before that stays cached, so `load_tools`
+   now offers every group all the time (its description can't change either). The agent checks the server's
+   template for `header_tools` and falls back to the old way without it.
+2. **Her place saved across sleep** (`--slot-save-path`, `agent.quiet_save`/`wake_cache`). After 3 quiet
+   minutes the server's slot is saved to `%LOCALAPPDATA%\coco\slots`; before a turn, if the server slept, it's
+   loaded back. The file is ~110 KB per token (605 MB at 5.5k tokens, saved in 1.35 s), which is why it's
+   not saved after every reply (a quick next message would wait behind it) and not in the repo (OneDrive
+   would upload it). llama-server won't start if that folder is missing, so coco.bat and the app create it.
+3. **Web pages cut to what matters** (`page_focus.py`, `"focus_chars": 3500` on `read_web_page`). The page is
+   fetched up to 100,000 characters, link addresses are dropped (the text stays), and it's cut to its title,
+   its first real paragraph and the paragraphs that best match her question and searches, in page order.
+   Menus count for little. On a real Wikipedia article the old 8,000-character cut was all menus and
+   language links; now the answer is in (Eiffel Tower: "330 metres... broadcasting aerial").
+
+Measured on her model (`live_speed.py`-style check, 5.5k-token chat):
+
+| | Before | After |
+|---|---|---|
+| A tool group loads mid-chat | full re-read (~52 s here) | **3.8 s**; the call to the new tool parsed fine |
+| First reply after the server slept | **59.6 s** | **5.1 s** (+6.8 s to wake and load the slot) |
+
+Evals (temperature 0.9): the coding-tool cases, where a group loads mid-chat, scored 12/12 with late tools and
+12/12 without. The web cases scored 11/12, and the miss (`web/search_when_needed` looping after reading the right page) was
+chance: 5/5 trimmed vs 5/5 with the old 8,000-character pages, at **28.4 s vs 41.1 s per turn**.
+
+Checked and **not** changed:
+- **MTP speculative decoding** (`-md mtp-Qwen4-35B-A3B-Q4_K.gguf --spec-type draft-mtp`, unsloth's separate head;
+  the Heretic GGUF has none built in): at her temperature (0.9) the head was right 56% of the time with 1 draft
+  token and 35% with 2, so writing went 13.4 → 12.8 / 11.3 t/s, and reading 9k tokens slowed 113 → 91 t/s.
+  It only won on repetitive text (98% accepted, 17–19 t/s). Each extra drafted token makes the CPU read more
+  experts, which is why it helps GPU-only setups (1.4–1.7×) and not this one.
+- **`--moe-cache-mib`** (llama.cpp's new GPU cache for experts kept in RAM): much slower here. Writing fell from
+  15.6–16.4 to 3.1–3.5 t/s at 512 MiB, 8.5–9.4 at 1 GiB and 9.3–10.6 at 1.5 GiB. Cache misses upload experts over PCIe.
+- **More expert layers on the GPU** (`--n-cpu-moe` 37 / 35): writing 15.6–18.0 and 17.0–17.7 t/s vs 15.3–16.9,
+  within noise, for 1.5–2.4 GB more VRAM (shared with her 3D avatar). Not worth it.
+- **Ollama:** it runs llama.cpp underneath, AMD's ROCm doesn't support the RX 5700 XT, so it would be the same
+  Vulkan path without the flags measured here.
+- **70B models "on scraps"** (2-bit quants, layer streaming, big-RAM CPU boxes): they make a big model *fit*,
+  at ~1–2 t/s. A 70B at Q4 is ~40 GB, more than 32 GB RAM + 8 GB VRAM. Writing speed here is bound by RAM
+  bandwidth (~25–30 t/s ceiling for 3B active parameters), so no software change gets anywhere near 1000×.
+- **The one big lever is hardware:** a 24 GB card (used RTX 3090, ~$1,400–1,650 in late 2026) holds this whole
+  model (UD-IQ4_XS). Reported there: ~120 t/s writing (~180 with MTP) and ~3,000 t/s reading, vs 16 and ~120 here.
+
 ## Not doing (and why)
 - **Speculative decoding / MTP:** reported to give no gain, or to slow things down, for MoE
   models with experts in system RAM. It also costs VRAM we don't have.
@@ -254,3 +312,10 @@ response still starts at once.
 - [Prompt cache in RAM, `--cache-ram` (llama.cpp PR #16391)](https://github.com/ggml-org/llama.cpp/pull/16391)
 - [Qwen3.5-9B model card](https://huggingface.co/Qwen/Qwen3.5-9B)
 - [Qwen3.5 small models summary (BFCL-V4 / TAU2 scores)](https://rits.shanghai.nyu.edu/ai/qwen-3-5-small-models-9b-parameters-that-beat-120b/)
+- [llama.cpp MoE offload: --n-cpu-moe vs the new expert cache](https://www.developersdigest.tech/blog/llama-cpp-moe-offload-n-cpu-moe-vs-moe-cache-2026)
+- [ollama-rdna1: Ollama for RX 5700-class cards (Vulkan, no ROCm)](https://github.com/myusername68/ollama-rdna1)
+- [Qwen4-35B-A3B MTP: flags and numbers on a 3090, 5090 laptop and Strix Halo](https://github.com/sudoingX/qwen4-35b-mtp)
+- [Qwen4-35B-A3B at 30 t/s on an 8 GB card (CUDA, MTP n-max 1)](https://dev.to/8gblab/qwen4-35b-a3b-hits-3043-toks-on-8gb-vram-speculative-decoding-acceptance-rate-decided-it-1515)
+- [unsloth Qwen4-35B-A3B MTP heads](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/MTP)
+- [Used RTX 3090 prices, late 2026](https://openclawdc.com/gear/rtx-3090/)
+- [Run 70B LLMs on consumer GPUs (VRAM and quantization)](https://blog.easecloud.io/ai-cloud/run-70b-models-on-consumer-gpus/)

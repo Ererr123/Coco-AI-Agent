@@ -282,6 +282,8 @@ export function createCoatCloth(T, vrm, {
   const bendLambda = new Float32Array(nBend);
   // Pre-collision position snapshot for velocity-neutral damping of constraint pushes
   const preSolveX = new Float32Array(U), preSolveY = new Float32Array(U), preSolveZ = new Float32Array(U);
+  // Cached world-space rest positions computed once per substep
+  const restX = new Float32Array(U), restY = new Float32Array(U), restZ = new Float32Array(U);
 
   // Re-weight ONLY cloth vertices to 100% hips bone so writing hips-local positions maps 1:1 to world space
   for (let p = 0; p < N; p++) {
@@ -369,11 +371,12 @@ export function createCoatCloth(T, vrm, {
     // 1. Update pinned & predict free particles with dt-scaled damping, clamped velocity & tether
     for (let u = 0; u < U; u++) {
       pRest.set(hipsLocalRest[u * 3], hipsLocalRest[u * 3 + 1], hipsLocalRest[u * 3 + 2]).applyMatrix4(hips.matrixWorld);
+      const rx = restX[u] = pRest.x, ry = restY[u] = pRest.y, rz = restZ[u] = pRest.z;
       if (pinned[u] || !Number.isFinite(px[u]) || !Number.isFinite(py[u]) || !Number.isFinite(pz[u])
           || !Number.isFinite(ox[u]) || !Number.isFinite(oy[u]) || !Number.isFinite(oz[u])) {
-        px[u] = ox[u] = preSolveX[u] = pRest.x;
-        py[u] = oy[u] = preSolveY[u] = pRest.y;
-        pz[u] = oz[u] = preSolveZ[u] = pRest.z;
+        px[u] = ox[u] = preSolveX[u] = rx;
+        py[u] = oy[u] = preSolveY[u] = ry;
+        pz[u] = oz[u] = preSolveZ[u] = rz;
         continue;
       }
       let vx = (px[u] - ox[u]) * damp;
@@ -389,9 +392,9 @@ export function createCoatCloth(T, vrm, {
       py[u] += vy + gravity * h2;
       pz[u] += vz;
       // Clamped rest-shape tether keeps tailored flare without overshoot
-      px[u] += (pRest.x - px[u]) * tetherK;
-      py[u] += (pRest.y - py[u]) * tetherK;
-      pz[u] += (pRest.z - pz[u]) * tetherK;
+      px[u] += (rx - px[u]) * tetherK;
+      py[u] += (ry - py[u]) * tetherK;
+      pz[u] += (rz - pz[u]) * tetherK;
       // Pre-constraint displacement clamp
       const dx = px[u] - ox[u], dy = py[u] - oy[u], dz = pz[u] - oz[u];
       const dSq = dx * dx + dy * dy + dz * dz;
@@ -449,15 +452,15 @@ export function createCoatCloth(T, vrm, {
       // Anchor LRA clamp relative to hips-attached rest point
       for (let u = 0; u < U; u++) {
         if (pinned[u]) continue;
-        pRest.set(hipsLocalRest[u * 3], hipsLocalRest[u * 3 + 1], hipsLocalRest[u * 3 + 2]).applyMatrix4(hips.matrixWorld);
-        const dx = px[u] - pRest.x, dy = py[u] - pRest.y, dz = pz[u] - pRest.z;
+        const rx = restX[u], ry = restY[u], rz = restZ[u];
+        const dx = px[u] - rx, dy = py[u] - ry, dz = pz[u] - rz;
         const maxD = lraSlack;
         const dSq = dx * dx + dy * dy + dz * dz;
         if (dSq > maxD * maxD) {
           const s = maxD / Math.sqrt(dSq);
-          px[u] = pRest.x + dx * s;
-          py[u] = pRest.y + dy * s;
-          pz[u] = pRest.z + dz * s;
+          px[u] = rx + dx * s;
+          py[u] = ry + dy * s;
+          pz[u] = rz + dz * s;
         }
       }
       // Vertex vs all full-radius capsules (hips, thighs, shins, forearms, hands)

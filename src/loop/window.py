@@ -35,6 +35,7 @@ AVATARS = UI / "avatar"  ## Her 3D model: avatar/coco.vrm (git-ignored), exporte
 MOUTH_S = 1 / 30         ## Her mouth follows the voice's loudness this often while she talks
 EMAIL_CHECK_HOURS = 3      ## How often your job emails are checked while the app runs (job_tracker.py)
 FIND_JOBS_HOURS = 24       ## How often she looks for new jobs and rates them (job_finder.py, job_fit.py)
+BG_IDLE_SECONDS = 180      ## Wait this long after the last chat message before background LLM jobs touch -np 1
 FIND_TIMEOUT_S = {"job_finder.py": 20 * 60, "job_fit.py": 3 * 3600}
 MAIN_HER_SHARE = 0.30     ## The right-hand part of the main window where she stands
 
@@ -181,6 +182,7 @@ class Core:
         self.last_state: tuple[str, str] = ("idle", "")
         self._state_lock = threading.RLock()   ## So last_state always matches the last state pushed
         self._email_busy = threading.Lock()   ## One email check at a time (job_tracker.py)
+        self._last_chat = 0.0                 ## time.monotonic() of last user chat; guards llama-server's single slot
         self._find_busy = threading.Lock()    ## One job search at a time (find_jobs)
         self._outgoing: dict[str, tuple] = {}   ## key -> (your text, attachments.compose's message, how many)
         self._lock = threading.Lock()
@@ -189,6 +191,7 @@ class Core:
 
     ## ---------- from the page ----------
     def submit(self, text: str, ids: list | None = None) -> None:
+        self._last_chat = time.monotonic()
         text = (text or "").strip()
         attached, chips = self.tray.compose(ids or [])
         if attached:
@@ -257,6 +260,8 @@ class Core:
 
     def on_agent_event(self, kind: str, **data) -> None:
         """agent.on_event: what she's doing, for the status line and the Activity panel."""
+        if kind in ("thinking", "tool", "tool_done"):
+            self._last_chat = time.monotonic()
         if kind == "thinking":
             self.state("thinking")
         elif kind == "tool":
@@ -507,9 +512,17 @@ class Core:
         import job_tracker
         return {"ok": job_tracker.set_stage(self._desk().data, key, stage)}
 
+    def _chat_is_active(self) -> bool:
+        """True while replying or shortly after the user chatted, so background jobs don't evict the -np 1 KV cache."""
+        with self._state_lock:
+            st = self.last_state[0] if self.last_state else ""
+        return st in ("thinking", "tool", "speaking") or (self._last_chat > 0 and time.monotonic() - self._last_chat < BG_IDLE_SECONDS)
+
     def check_email(self, quiet: bool = False) -> dict:
         """Reads new application emails in the background (job_tracker.py) and says what moved. quiet: the
         timed check, which says nothing when nothing changed or Gmail isn't connected."""
+        if quiet and self._chat_is_active():
+            return {"ok": False, "deferred": True}
         if not self._email_busy.acquire(blocking=False):
             return {"ok": False, "busy": True}
 
@@ -532,7 +545,7 @@ class Core:
             elif not quiet:
                 self.activity("Email check", f"{out['read']} email(s), nothing new")
             self.push({"type": "jobs-updated"})
-            if out.get("more"):   ## More than one check's worth (the first one, after a long break): keep going
+            if out.get("more") and not self._chat_is_active():   ## Keep catching up only while chat is idle
                 threading.Timer(5, lambda: self.check_email(quiet=True)).start()
         threading.Thread(target=run, daemon=True).start()
         return {"ok": True}
@@ -778,6 +791,7 @@ class App:
         self._switches = 0         ## Bumped by every mode switch (see _sync_main)
         self._waiting: tuple | None = None   ## ((switches, show id), since when) she's been wanted with no shape
         self._pausing: threading.Thread | None = None   ## See _pause_apart
+        self._jobs_server = None
 
     def _load_voice(self) -> None:
         args = self.args
@@ -1329,18 +1343,21 @@ class App:
     ## ---------- startup ----------
     def _email_checks(self) -> None:
         """Your applications' email, checked a few minutes after she starts (her model is loading) and every
-        EMAIL_CHECK_HOURS after that, while the app runs."""
+        EMAIL_CHECK_HOURS after that, deferred while chatting so it never wipes the -np 1 KV cache."""
         wait = 180
         while not self.core.stopping.wait(wait):
-            self.core.check_email(quiet=True)
-            wait = EMAIL_CHECK_HOURS * 3600
+            res = self.core.check_email(quiet=True)
+            wait = 60 if res.get("deferred") else EMAIL_CHECK_HOURS * 3600
 
     def _daily_jobs(self) -> None:
         """A job search when the last one is FIND_JOBS_HOURS old (or there's none), checked hourly while the app
-        runs. The first check waits 10 minutes: her model loads and the email check goes first."""
+        runs. Deferred while chatting so job_fit.py never wipes the -np 1 KV cache."""
         wait = 600
         while not self.core.stopping.wait(wait):
             wait = 3600
+            if self.core._chat_is_active():
+                wait = 120
+                continue
             try:
                 last = (self.core._desk().data / "last_find.txt").read_text(encoding="utf-8").strip()
                 due = datetime.now() - datetime.fromisoformat(last) >= timedelta(hours=FIND_JOBS_HOURS)
@@ -1493,6 +1510,16 @@ class App:
                 return
 
     def quit(self) -> None:
+        server, self._jobs_server = getattr(self, "_jobs_server", None), None
+        if server is not None:
+            try:
+                server.shutdown()
+            except Exception:
+                logging.getLogger("coco.jobs").exception("Failed to shut down job_apply_server")
+            try:
+                server.server_close()
+            except Exception:
+                logging.getLogger("coco.jobs").exception("Failed to close job_apply_server")
         if self.core.stopping.is_set() and not self.windows:
             return
         self.core.stopping.set()
@@ -1543,6 +1570,7 @@ class App:
                                                                         on_fixed=lambda *a: self.core.fixed(*a),
                                                                         on_applied=lambda *a: self.core.applied(*a))
         except Exception:
+            logging.getLogger("coco.jobs").exception("Failed to start job_apply_server")
             self._jobs_server = None
         threading.Thread(target=self._email_checks, daemon=True).start()
         threading.Thread(target=self._daily_jobs, daemon=True).start()

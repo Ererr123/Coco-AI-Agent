@@ -194,8 +194,11 @@ class Speaker:
                 print(f"\n[voice: couldn't say {sentence[:40]!r}: {e}]")
                 self._done_one(generation)
                 continue
-            self.timings.append((sentence, time.perf_counter() - t0, len(samples) / self.tts.sample_rate))
-            self.audio.put((generation, samples, sentence))
+            with self.lock:
+                if generation != self.generation:
+                    continue
+                self.timings.append((sentence, time.perf_counter() - t0, len(samples) / self.tts.sample_rate))
+                self.audio.put((generation, samples, sentence))
 
     def _play_loop(self) -> None:
         gap = np.zeros(int(self.tts.sample_rate * GAP_SECONDS), np.float32)

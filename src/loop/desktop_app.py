@@ -185,8 +185,12 @@ def shortcut_paths(desktop: bool) -> list[Path]:
 
 def already_running() -> bool:
     """One Coco at a time. A second start brings the first one's window forward instead."""
-    ctypes.windll.kernel32.CreateMutexW(None, False, f"Local\\{APP_ID}")
-    if ctypes.windll.kernel32.GetLastError() != 183:   ## ERROR_ALREADY_EXISTS
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CreateMutexW(None, False, f"Local\\{APP_ID}")
+    if ctypes.get_last_error() != 183:   ## ERROR_ALREADY_EXISTS
         return False
     hwnd = ctypes.windll.user32.FindWindowW(None, "Coco")
     if hwnd:

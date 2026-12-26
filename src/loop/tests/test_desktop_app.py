@@ -112,5 +112,37 @@ class ShortcutTest(unittest.TestCase):
             self.assertEqual(store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue(), da.APP_ID)
 
 
+class AlreadyRunningTest(unittest.TestCase):
+    def _mock_ctypes(self, last_error, hwnd=1234):
+        k32 = mock.Mock()
+        u32 = mock.Mock()
+        u32.FindWindowW.return_value = hwnd
+        windll = mock.Mock(user32=u32)
+        return k32, u32, windll, last_error
+
+    def test_returns_true_and_focuses_window_on_error_already_exists(self):
+        import ctypes
+        k32, u32, windll, err = self._mock_ctypes(183, hwnd=42)
+        with mock.patch.object(ctypes, "WinDLL", return_value=k32, create=True) as win_dll, \
+             mock.patch.object(ctypes, "get_last_error", return_value=err, create=True), \
+             mock.patch.object(ctypes, "windll", windll, create=True):
+            self.assertTrue(da.already_running())
+        win_dll.assert_called_once_with("kernel32", use_last_error=True)
+        k32.CreateMutexW.assert_called_once_with(None, False, f"Local\\{da.APP_ID}")
+        u32.FindWindowW.assert_called_once_with(None, "Coco")
+        u32.ShowWindow.assert_called_once_with(42, 9)
+        u32.SetForegroundWindow.assert_called_once_with(42)
+
+    def test_returns_false_when_not_already_running(self):
+        import ctypes
+        k32, u32, windll, err = self._mock_ctypes(0)
+        with mock.patch.object(ctypes, "WinDLL", return_value=k32, create=True) as win_dll, \
+             mock.patch.object(ctypes, "get_last_error", return_value=err, create=True), \
+             mock.patch.object(ctypes, "windll", windll, create=True):
+            self.assertFalse(da.already_running())
+        win_dll.assert_called_once_with("kernel32", use_last_error=True)
+        u32.FindWindowW.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

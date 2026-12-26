@@ -42,7 +42,7 @@ The model sees only these 7 tools. The filesystem server offers 16 tools, includ
 
 The model, port and context size are set at the top of `coco.bat`. If you close the window with the X instead of typing `quit`, llama-server keeps running, and the next launch reuses it.
 
-The speed settings in `coco.bat` (`-np 1`, `-fa off`, `GGML_OP_OFFLOAD_MIN_BATCH=512`) were measured on this PC and explained in [phase-4-speed.md](phase-4-speed.md). A llama-server you start yourself needs the same flags to be as fast. Its log goes to `logs\llama-server.log`.
+The speed settings in `coco.bat` (`-np 1`, `-fa off`, `GGML_OP_OFFLOAD_MIN_BATCH=512`) were measured on this PC and explained in [phase-4-speed.md](phase-4-speed.md). A llama-server you start yourself needs the same flags to be as fast, plus `--chat-template-file src\loop\chat_templates\qwen4-coco.jinja` (tools that load mid-chat don't cause a re-read) and `--slot-save-path` with an existing folder (her place in the chat survives the server's sleep). Without them she still works, just slower in those two cases. Its log goes to `logs\llama-server.log`.
 
 Memory and persona are read once per conversation, so the prompt stays cacheable. If you edit `memory.md` or `persona.md` by hand mid-chat, type `clear` (or restart) to load the changes. Facts Coco saves with `remember` count immediately.
 

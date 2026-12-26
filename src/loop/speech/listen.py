@@ -192,6 +192,7 @@ class Mic:
         self.device = device
         self.chunks: queue.Queue = queue.Queue()
         self.stream = None
+        self._closed = threading.Event()
         self._open()
 
     def _open(self) -> None:
@@ -250,6 +251,8 @@ class Mic:
 
     def reopen(self) -> bool:
         """Try to open the mic again (after it was lost). True if it worked."""
+        if self._closed.is_set():
+            return False
         from .speaker import _close_quietly
         _close_quietly(self.stream)
         try:
@@ -260,24 +263,30 @@ class Mic:
 
     def __iter__(self):
         lost = False
-        while True:
+        while not self._closed.is_set():
             try:
                 chunk = self.chunks.get(timeout=MIC_LOST_AFTER)
             except queue.Empty:
+                if self._closed.is_set():
+                    break
                 if not lost:
                     lost = True
                     yield MIC_LOST
+                if self._closed.is_set():
+                    break
                 self.reopen()   ## Every MIC_LOST_AFTER seconds until audio comes again
                 continue
             lost = False
             yield chunk
 
     def close(self) -> None:
+        self._closed.set()
         try:
             self.stream.stop()
             self.stream.close()
         except Exception:
             pass
+        self.chunks.put_nowait(None)   ## Unblock Listener.run() immediately instead of waiting for MIC_LOST_AFTER
 
 
 def input_devices() -> list[str]:
@@ -334,6 +343,8 @@ class Listener:
         self.vad = vad or make_vad(SHORT_SILENCE if turn else END_SILENCE)
         self.manual = threading.Event()
         self.paused = threading.Event()   ## Set: the mic is ignored entirely
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
         self.last = {}                    ## Timings of the last command, for measuring
         self._reset_capture()
 
@@ -354,8 +365,20 @@ class Listener:
 
     def start(self) -> threading.Thread:
         thread = threading.Thread(target=self.run, daemon=True, name="listener")
+        self._thread = thread
         thread.start()
         return thread
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        if hasattr(self.source, "close"):
+            try:
+                self.source.close()
+            except Exception:
+                pass
+        thread = self._thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
 
     ## ---- capture: the VAD, the audio it has been fed (for padding), a half-finished command ----
     def _reset_capture(self) -> None:
@@ -436,7 +459,7 @@ class Listener:
         window = np.zeros(0, np.float32)
         single = None            ## Wake-word mode, one command: frames since woken (None: not capturing)
         for chunk in self.source:
-            if chunk is None:    ## End of a test recording
+            if self._stop.is_set() or chunk is None:    ## Stopped or end of a test recording
                 break
             if chunk is MIC_LOST:
                 self.mic_lost = True
@@ -517,7 +540,7 @@ class Listener:
                 elif (self.pending is None and not self.vad.is_speech_detected()
                       and single * 512 / RATE > LISTEN_TIMEOUT):
                     single = self._done(None)
-        if single is not None or (self.conversation and self.fed):
+        if not self._stop.is_set() and (single is not None or (self.conversation and self.fed)):
             text = self._collect(final=True)
             if text:
                 self._send(text)

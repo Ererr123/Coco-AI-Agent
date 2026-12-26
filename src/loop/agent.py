@@ -1202,11 +1202,19 @@ def run_agent_traced(user_input: str, history: list[dict], on_text=None, attache
                 continue
             if ungrounded:
                 record["claim_blocked"] = True
-                reply.content = ("I didn't manage to change the file. Tell me which one and I'll try again."
-                                 if ungrounded == "write" else
-                                 "I couldn't read the file, so I can't tell you what's in it. Which one is it?"
-                                 if ungrounded == "read" else
-                                 "I got that wrong. Ask me again and I'll go through the file properly.")
+                if reply.content and reply.content.strip():
+                    note = ("Note: I didn't actually change the file."
+                            if ungrounded == "write" else
+                            "Note: I haven't actually read the file."
+                            if ungrounded == "read" else
+                            "Note: that didn't match what's actually in the file.")
+                    reply.content = f"{reply.content.rstrip()}\n\n({note})"
+                else:
+                    reply.content = ("I didn't manage to change the file. Tell me which one and I'll try again."
+                                     if ungrounded == "write" else
+                                     "I couldn't read the file, so I can't tell you what's in it. Which one is it?"
+                                     if ungrounded == "read" else
+                                     "I got that wrong. Ask me again and I'll go through the file properly.")
             elif remember_pending or (not tool_ran and claims_action(reply.content)):
                 ## Still claiming after the retries: never show a made-up "done" to the user
                 record["claim_blocked"] = True

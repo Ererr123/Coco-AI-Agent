@@ -45,6 +45,18 @@
                    "\\bjobs?\\s+(?:at|for|in|near|from|posting|postings|listing|listings|offer|offers|board|boards|list)\\b",
                    "\\bapply\\s+(?:to|for|at)\\b(?!\\s+(?:the|this|a|all)\\s+(?:patch|diff|change|fix|commit|file|migration))",
                    "\\bmy\\s+(?:resume|cv|applications?)\\b", "\\binterview(?:s|ed|ing)?\\b"]
+    },
+    "files": {
+      "description": "smartly organize Desktop, Downloads, Documents, and Pictures folders: scan_folder(depth=2) -> design <= 10 topic folders -> move_items in one undoable batch (shortcuts into Games/Apps, [BROKEN] shortcuts and junk/empties/duplicates into 'To Delete/', optional new_name for cryptic items), remember layout preference, plus undo, duplicate finding, and disk usage",
+      "servers": ["files"],
+      "keywords": ["organize", "downloads", "desktop", "documents", "pictures", "duplicate", "duplicates",
+                   "disk space", "folder", "folders", "declutter", "undo organize"]
+    },
+    "system": {
+      "description": "system status (battery, CPU, RAM, disk, network), window management, allowlisted app/folder/URL launching, and media/volume controls",
+      "servers": ["system"],
+      "keywords": ["battery", "cpu", "ram", "volume", "mute", "pause", "skip", "next track", "previous track",
+                   "snap", "minimize", "maximize", "launch", "open app", "system status"]
     }
   },
   "servers": {
@@ -206,8 +218,9 @@
         },
         "web_url_read": {
           "name": "read_web_page",
-          "description": "Open a web page (a search result, or a link the user gave) and return its text. Long pages are cut off.",
-          "fixed_args": {"maxLength": 8000},
+          "description": "Open a web page (a search result, or a link the user gave) and return its text. Long pages are cut down to their opening and the parts about what the user asked.",
+          "fixed_args": {"maxLength": 100000},
+          "focus_chars": 3500,
           "hide_args": ["startChar", "section", "paragraphRange", "readHeadings"],
           "arg_descriptions": {"url": "The full http(s) URL of the page."}
         }
@@ -263,8 +276,7 @@
       "description": "Coco's own screen server (screen_server.py, phase 7): window title and control text (Win32, UI Automation) and Windows OCR. Looks only when a tool is called: by default the window the user was using (Coco's own console skipped), or any open window by name, the whole screen, or all windows when asked; screenshots stay in memory. Look only: no clicking or typing. Needs requirements-vision.txt. Off by default.",
       "enabled": false,
       "command": "{python}",
-      "args": ["{here}/servers/screen_server.py", "--llama-server", "{root}/llama-b13171-bin-win-vulkan-x64/llama-server.exe",
-               "--log-dir", "{root}/logs", "--preload", "--uploads", "{here}/uploads"],
+      "args": ["{here}/servers/screen_server.py", "--log-dir", "{root}/logs", "--preload", "--uploads", "{here}/uploads"],
       "timeout": 240,
       "_timeout": "look_at_screen starts the vision model (Qwen3-VL-8B, on a free local port) on the first look; it stops after 5 idle minutes.",
       "log_payloads": false,
@@ -366,6 +378,67 @@
         "undo_task": {},
         "task_changes": {},
         "check_command": {}
+      }
+    },
+    "files": {
+      "description": "Coco's Desktop & File Organizer server (files_server.py): safe read-only folder inspection, dry-run organize previews with confirmation tokens, atomic undo logging in %APPDATA%\\coco, duplicate detection, and disk usage breakdowns inside allowlisted user folders. Off by default.",
+      "enabled": false,
+      "command": "{python}",
+      "args": ["{here}/servers/files_server.py"],
+      "log_payloads": false,
+      "untrusted_content": true,
+      "tools": {
+        "scan_folder": {
+          "description": "Step 1 for organizing a folder (e.g. 'organize my desktop', 'clean up Downloads'). Call scan_folder(folder='Desktop', depth=2) FIRST to inspect all real folders, files, and shortcut targets (including [BROKEN] local .lnk shortcuts) before planning topic folders. Read-only.",
+          "arg_descriptions": {
+            "folder": "Allowed folder name or path, e.g. 'Desktop', 'Downloads', 'Documents', or 'Pictures'. Defaults to 'Desktop'.",
+            "include_hidden": "Leave false unless the user explicitly asks to include hidden files.",
+            "max_items": "Maximum lines to return (default 400, cap 1000). Default fits a ~56-folder Desktop at depth=2.",
+            "depth": "1 for top-level only; use 2 when planning folder organization so you can peek inside subfolders."
+          }
+        },
+        "move_items": {
+          "description": "PRIMARY tool for smart organizing (Steps 2-4). After scan_folder(folder=..., depth=2), design AT MOST 10 clean topic folders tailored to the actual contents (group live .lnk/.url shortcuts into 'Games' or 'Apps', stage [BROKEN] shortcuts, junk, empties, or duplicates into 'To Delete'), then call move_items ONCE to move both files and folders immediately in a single undoable batch. Use the optional 'new_name' field to rename cryptic items like 'New folder (5)' or keyboard-mash folders (works when moving or in place). No preview or plan_id needed. desktop.ini, hidden/system files, and escaping symlinks are always refused. Afterwards, call remember to save the chosen top-level folder layout preference so future runs stay consistent, summarize folders created and what went to 'To Delete', and remind the user undo_last_organize() reverts the entire batch.",
+          "arg_descriptions": {
+            "moves": "List of {'item': '<relative file or folder>', 'dest_folder': '<target topic folder>', 'new_name': '<optional clean basename>'} objects. Keep distinct top-level dest_folder names <= 10.",
+            "folder": "Allowed folder name or path, e.g. 'Desktop', 'Downloads', 'Documents', or 'Pictures'. Defaults to 'Desktop'."
+          }
+        },
+        "auto_organize": {
+          "description": "Secondary fallback ONLY: simple deterministic extension-based sorter for loose files (leaves non-empty folders untouched). Do NOT use as the default for 'organize my desktop' — instead follow scan_folder(depth=2) -> design <= 10 topic folders -> move_items. Only call auto_organize when the user specifically asks for quick extension-only sorting.",
+          "arg_descriptions": {
+            "folder": "Allowed folder name or path, e.g. 'Desktop', 'Downloads', 'Documents', or 'Pictures'. Defaults to 'Desktop'.",
+            "include_hidden": "Leave false unless the user explicitly asks to include hidden files.",
+            "stage_duplicates": "Defaults to true: move extra exact-duplicate loose files to 'To Delete/Duplicates/' while keeping one copy organized."
+          }
+        },
+        "preview_organize": {
+          "description": "Dry-run extension-based preview ONLY: use when the user explicitly asks to preview or dry-run automatic extension sorting before moving files. Does NOT move anything."
+        },
+        "preview_move_items": {
+          "description": "Dry-run preview ONLY for custom moves (supports optional 'new_name' for renaming): use when the user explicitly asks to review a move plan before executing. For normal 'organize my desktop' requests, call move_items directly after scan_folder(depth=2)."
+        },
+        "apply_organize": {},
+        "undo_last_organize": {},
+        "find_duplicates": {},
+        "disk_usage_breakdown": {}
+      }
+    },
+    "system": {
+      "description": "Coco's System Control server (system_server.py): system status, window management (list_app_windows avoids colliding with screen_server.py's list_windows), allowlisted app/folder/URL launching, and media/volume keys via private Win32 handles. Zero shell execution, process kill, or registry mutation. Off by default.",
+      "enabled": false,
+      "command": "{python}",
+      "args": ["{here}/servers/system_server.py"],
+      "log_payloads": false,
+      "untrusted_content": true,
+      "tools": {
+        "system_status": {},
+        "list_app_windows": {},
+        "manage_window": {},
+        "open_app": {},
+        "open_folder": {},
+        "open_url": {},
+        "media_control": {}
       }
     }
   }

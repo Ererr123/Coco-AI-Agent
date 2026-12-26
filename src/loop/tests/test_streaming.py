@@ -14,6 +14,7 @@ from openai.types.chat import ChatCompletionChunk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import agent  # noqa: E402
+agent._late_tools = False  ## Don't depend on the chat template of whatever server is running
 
 
 def chunk(delta=None, usage=None, timings=None, finish=None):

@@ -386,6 +386,44 @@ class Worker(unittest.TestCase):
         worker.port = 1
         self.assertFalse(worker._healthy())
 
+    def test_find_llama_server_picks_latest_sorted_match(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("llama-b100-win", "llama-b200-win", "llama-b300-empty"):
+                (Path(d) / name).mkdir()
+            for name in ("llama-b100-win", "llama-b200-win"):
+                (Path(d) / name / "llama-server.exe").write_bytes(b"")
+            expected = str(Path(d) / "llama-b200-win" / "llama-server.exe")
+            self.assertEqual(ss.find_llama_server(Path(d)), expected)
+            self.assertIsNone(ss.find_llama_server(Path(d) / "missing"))
+
+    def test_command_resolves_explicit_and_omitted_llama_server(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / "llama-b999" / "llama-server.exe"
+            exe.parent.mkdir()
+            exe.write_bytes(b"")
+            with mock.patch.object(ss, "find_cached", return_value="fake.gguf"):
+                ## (a) Explicit valid path
+                w_ok = ss.VisionWorker(str(exe), None)
+                w_ok.port = 9999
+                self.assertEqual(w_ok._command()[0], str(exe))
+
+                ## (b) Explicit missing path (including empty string)
+                for bad in (str(Path(d) / "nope.exe"), ""):
+                    with self.assertRaises(ToolError):
+                        ss.VisionWorker(bad, None)._command()
+
+                ## (c) Omitted path auto-discovers via find_llama_server
+                with mock.patch.object(ss, "find_llama_server", return_value=str(exe)):
+                    w_auto = ss.VisionWorker(None, None)
+                    w_auto.port = 9999
+                    self.assertEqual(w_auto._command()[0], str(exe))
+
+                ## (d) Omitted path with no match raises clear ToolError
+                with mock.patch.object(ss, "find_llama_server", return_value=None):
+                    with self.assertRaisesRegex(ToolError, "llama-server not found"):
+                        ss.VisionWorker(None, None)._command()
+
 
 class Server(unittest.TestCase):
     def test_exposes_exactly_the_look_only_tools(self):

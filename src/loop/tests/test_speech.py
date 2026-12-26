@@ -458,3 +458,98 @@ class MouthLevel(unittest.TestCase):
         self.assertAlmostEqual(sp.level, 0.5, places=5)    ## Only the 4 samples played, not the silence after
         sp._callback(out, 8, None, None)
         self.assertEqual(sp.level, 0.0)                    ## Nothing left: mouth shut
+
+
+class ShutdownAndGeneration(unittest.TestCase):
+    def test_voice_session_close_stops_listener_and_mic_safely(self):
+        from unittest import mock
+        from speech.session import VoiceSession
+        s = object.__new__(VoiceSession)
+        s.listener = mock.Mock()
+        s.mic = mock.Mock()
+        s.speaker = mock.Mock()
+        s.close()
+        s.listener.stop.assert_called_once()
+        s.mic.close.assert_called_once()
+        s.speaker.wait.assert_called_once()
+        s.speaker.close.assert_called_once()
+
+        ## Safe no-op when listener/mic are None (text/speak-only mode)
+        s2 = object.__new__(VoiceSession)
+        s2.listener = None
+        s2.mic = None
+        s2.speaker = mock.Mock()
+        s2.close()
+        s2.speaker.close.assert_called_once()
+
+    def test_mic_close_stops_iteration_and_prevents_reopen(self):
+        import queue
+        import threading
+        from unittest import mock
+        from speech.listen import Mic
+        mic = Mic.__new__(Mic)
+        mic.chunks = queue.Queue()
+        mic.stream = mock.Mock()
+        mic._closed = threading.Event()
+        mic.close()
+        self.assertFalse(mic.reopen())
+        self.assertEqual(list(mic), [])
+
+    def test_listener_stop_exits_and_skips_final_collect(self):
+        import queue
+        import threading
+        from speech.listen import Listener
+        chunks = queue.Queue()
+        collected = []
+
+        class BlockingSource:
+            def __iter__(self):
+                while True:
+                    c = chunks.get()
+                    if c is None:
+                        break
+                    yield c
+            def close(self):
+                chunks.put_nowait(None)
+
+        listener = Listener(BlockingSource(), on_command=collected.append,
+                            transcriber=lambda s: "late", wake=Hears({}), vad=HearsNoSpeech())
+        listener.conversation = True
+        listener.fed = 1
+        t = listener.start()
+        listener.stop(timeout=2.0)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(collected, [])
+
+    def test_speaker_discards_stale_generation_after_synth(self):
+        import queue
+        import threading
+        from speech.speaker import Speaker
+        sp = Speaker.__new__(Speaker)
+        sp.lock = threading.Lock()
+        sp.generation = 1
+        sp.texts = queue.Queue()
+        sp.audio = queue.Queue()
+        sp.timings = []
+        sp.pending = 1
+        sp.idle = threading.Event()
+
+        class StaleTTS:
+            sample_rate = 16000
+            def synth(self, sentence):
+                ## Simulate stop() called while synth() is in flight
+                with sp.lock:
+                    sp.generation += 1
+                    sp.pending = 0
+                    sp.idle.set()
+                return np.ones(160, np.float32)
+
+        sp.tts = StaleTTS()
+        sp.texts.put((1, "old sentence"))
+        t = threading.Thread(target=sp._synth_loop, daemon=True)
+        t.start()
+        self.assertTrue(sp.idle.wait(timeout=2.0))
+        import time
+        time.sleep(0.05)
+        self.assertTrue(sp.audio.empty())
+        self.assertEqual(sp.timings, [])

@@ -41,6 +41,7 @@ import sys
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -398,6 +399,12 @@ def _tie_to_this_process(pid_handle: int):
     return job
 
 
+def find_llama_server(repo: Path | None = None) -> str | None:
+    root = repo or Path(__file__).resolve().parent.parent.parent.parent
+    found = sorted(root.glob("llama-*/llama-server.exe"))
+    return str(found[-1]) if found else None
+
+
 class VisionWorker:
     ## Runs Qwen3-VL-8B in its own llama-server, separate from Coco's: a screenshot (~1k tokens) never
     ## enters Coco's conversation or pushes it out of her prompt cache. Each look is a fresh request
@@ -420,9 +427,12 @@ class VisionWorker:
         if not (model and mmproj):
             raise ToolError(f"The vision model isn't downloaded. Get {VISION_MODEL_FILE} and {VISION_MMPROJ_FILE} "
                             f"from {VISION_REPO} (see docs/phase-7-vision.md). read_screen_text still works.")
-        if not (self.llama_server and os.path.isfile(self.llama_server)):
-            raise ToolError(f"llama-server not found at {self.llama_server}.")
-        return [self.llama_server, "-m", model, "--mmproj", mmproj, "--jinja", "-c", "4096", "-np", "1",
+        server_bin = self.llama_server if self.llama_server is not None else find_llama_server()
+        if not (server_bin and os.path.isfile(server_bin)):
+            if self.llama_server is not None:
+                raise ToolError(f"llama-server not found at {self.llama_server}.")
+            raise ToolError("llama-server not found (searched llama-*/llama-server.exe relative to the repo root).")
+        return [server_bin, "-m", model, "--mmproj", mmproj, "--jinja", "-c", "4096", "-np", "1",
                 "--port", str(self.port), "--host", "127.0.0.1", "-fa", "off",
                 "--image-max-tokens", str(VISION_IMAGE_MAX_TOKENS)] + (
                 ## CPU only by default: any VRAM it takes (even just the image encoder) pushes Coco's model out of

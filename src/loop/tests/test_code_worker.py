@@ -18,6 +18,7 @@ import openai
 LOOP = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(LOOP)]
 import agent  # noqa: E402
+agent._late_tools = False  ## Don't depend on the chat template of whatever server is running
 import code_worker  # noqa: E402
 from mcp_host import MCPHost  # noqa: E402
 from tests.test_mcp_host import fake  # noqa: E402

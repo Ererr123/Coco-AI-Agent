@@ -270,6 +270,8 @@ class VoiceSession:
             self._reply_cancelled = False
 
     def close(self) -> None:
+        if self.listener:
+            self.listener.stop()
         if self.mic:
             self.mic.close()
         self.speaker.wait(timeout=10)   ## Let her finish the last sentence ("Bye!")
